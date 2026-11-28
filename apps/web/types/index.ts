@@ -27,6 +27,12 @@ export interface EnvironmentalReading {
   ultrasonic_status: SensorStatus;
   timestamp: string;
   created_at: string;
+  metric_timestamps?: Partial<
+    Record<
+      "salinity" | "water_level" | "water_ec_ms_cm" | "water_temp_c",
+      string
+    >
+  >;
 }
 
 export interface SoilReading {
@@ -43,6 +49,17 @@ export interface SoilReading {
   fault_flags: number;
   timestamp: string;
   created_at: string;
+  metric_timestamps?: Partial<
+    Record<
+      | "air_temp_c"
+      | "air_humidity_pct"
+      | "soil_temp_c"
+      | "soil_moisture_pct"
+      | "soil_ec_ms_cm"
+      | "soil_ph",
+      string
+    >
+  >;
 }
 
 export interface StationHealthLog {

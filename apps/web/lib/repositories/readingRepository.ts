@@ -19,6 +19,14 @@ import type {
 } from "@/types";
 import { StationRepository } from "./stationRepository";
 
+import {
+  finiteNumber,
+  soilMeasurementValue,
+  waterMeasurementValue,
+  type SoilMeasurementField,
+  type WaterMeasurementField,
+} from "@/lib/monitoring/measurementQuality";
+
 const WEAK_SIGNAL_DBM = -95;
 
 function dateKey(timestamp: string): string {
@@ -73,10 +81,7 @@ function mapReading(row: Record<string, unknown>): EnvironmentalReading {
 }
 
 function numberOrNull(value: unknown): number | null {
-  // Number(null) is 0 in JS — that would silently turn "not measured" into
-  // a fabricated-looking zero reading, so null must be checked explicitly
-  // before coercing.
-  return value === null || value === undefined ? null : Number(value);
+  return finiteNumber(value);
 }
 
 function mapHealth(row: Record<string, unknown>): StationHealthLog {
@@ -108,6 +113,82 @@ function mapSoilReading(row: Record<string, unknown>): SoilReading {
   };
 }
 
+function mergeLatestWaterRows(
+  rows: Record<string, unknown>[],
+): EnvironmentalReading | null {
+  if (rows.length === 0) return null;
+
+  const latest = mapReading(rows[0]);
+
+  const metric_timestamps: NonNullable<
+    EnvironmentalReading["metric_timestamps"]
+  > = {};
+
+  const pick = (field: WaterMeasurementField): number | null => {
+    const source = rows.find(
+      (row) => waterMeasurementValue(row, field) !== null,
+    );
+
+    if (!source) return null;
+
+    const value = waterMeasurementValue(source, field);
+
+    if (value !== null) {
+      metric_timestamps[field] = source.timestamp as string;
+    }
+
+    return value;
+  };
+
+  return {
+    ...latest,
+    salinity: pick("salinity"),
+    water_level: pick("water_level"),
+    water_ec_ms_cm: pick("water_ec_ms_cm"),
+    water_temp_c: pick("water_temp_c"),
+    metric_timestamps,
+  };
+}
+
+function mergeLatestSoilRows(
+  rows: Record<string, unknown>[],
+): SoilReading | null {
+  if (rows.length === 0) return null;
+
+  const latest = mapSoilReading(rows[0]);
+
+  const metric_timestamps: NonNullable<
+    SoilReading["metric_timestamps"]
+  > = {};
+
+  const pick = (field: SoilMeasurementField): number | null => {
+    const source = rows.find(
+      (row) => soilMeasurementValue(row, field) !== null,
+    );
+
+    if (!source) return null;
+
+    const value = soilMeasurementValue(source, field);
+
+    if (value !== null) {
+      metric_timestamps[field] = source.timestamp as string;
+    }
+
+    return value;
+  };
+
+  return {
+    ...latest,
+    air_temp_c: pick("air_temp_c"),
+    air_humidity_pct: pick("air_humidity_pct"),
+    soil_temp_c: pick("soil_temp_c"),
+    soil_moisture_pct: pick("soil_moisture_pct"),
+    soil_ec_ms_cm: pick("soil_ec_ms_cm"),
+    soil_ph: pick("soil_ph"),
+    metric_timestamps,
+  };
+}
+
 export class ReadingRepository {
   constructor(private readonly supabase: AppSupabase) {}
 
@@ -127,40 +208,54 @@ export class ReadingRepository {
     });
   }
 
-  async getLatestByStation(stationId: string, scope: RepositoryScope): Promise<EnvironmentalReading | null> {
+  async getLatestByStation(
+    stationId: string,
+    scope: RepositoryScope,
+  ): Promise<EnvironmentalReading | null> {
     if (!canAccessStation(scope, stationId)) {
       return null;
     }
 
     const { data, error } = await this.supabase
       .from("environmental_readings")
-      .select("id, message_id, station_id, salinity, water_level, water_ec_ms_cm, water_temp_c, fault_flags, ec_probe_status, ultrasonic_status, timestamp, created_at")
+      .select(
+        "id, message_id, station_id, salinity, water_level, water_ec_ms_cm, water_temp_c, fault_flags, ec_probe_status, ultrasonic_status, timestamp, created_at",
+      )
       .eq("station_id", stationId)
       .order("timestamp", { ascending: false })
-      .limit(1)
-      .maybeSingle();
+      .limit(100);
 
     if (isMissingTableError(error)) return null;
     if (error) throw error;
-    return data ? mapReading(data) : null;
+
+    return mergeLatestWaterRows(
+      (data ?? []) as Record<string, unknown>[],
+    );
   }
 
-  async getLatestSoilReadingByStation(stationId: string, scope: RepositoryScope): Promise<SoilReading | null> {
+  async getLatestSoilReadingByStation(
+    stationId: string,
+    scope: RepositoryScope,
+  ): Promise<SoilReading | null> {
     if (!canAccessStation(scope, stationId)) {
       return null;
     }
 
     const { data, error } = await this.supabase
       .from("soil_readings")
-      .select("id, message_id, station_id, air_temp_c, air_humidity_pct, soil_temp_c, soil_moisture_pct, soil_ec_ms_cm, soil_ph, fault_flags, timestamp, created_at")
+      .select(
+        "id, message_id, station_id, air_temp_c, air_humidity_pct, soil_temp_c, soil_moisture_pct, soil_ec_ms_cm, soil_ph, fault_flags, timestamp, created_at",
+      )
       .eq("station_id", stationId)
       .order("timestamp", { ascending: false })
-      .limit(1)
-      .maybeSingle();
+      .limit(100);
 
     if (isMissingTableError(error)) return null;
     if (error) throw error;
-    return data ? mapSoilReading(data) : null;
+
+    return mergeLatestSoilRows(
+      (data ?? []) as Record<string, unknown>[],
+    );
   }
 
   /**
@@ -197,7 +292,9 @@ export class ReadingRepository {
 
     let query = this.supabase
       .from("soil_readings")
-      .select("timestamp, air_temp_c, air_humidity_pct, soil_temp_c, soil_moisture_pct, soil_ec_ms_cm, soil_ph")
+      .select(
+        "timestamp, air_temp_c, air_humidity_pct, soil_temp_c, soil_moisture_pct, soil_ec_ms_cm, soil_ph, fault_flags",
+      )
       .eq("station_id", stationId);
 
     if (sinceIso) query = query.gte("timestamp", sinceIso);
@@ -211,12 +308,36 @@ export class ReadingRepository {
     return (data ?? [])
       .map((row) => ({
         timestamp: row.timestamp as string,
-        air_temp_c: numberOrNull(row.air_temp_c),
-        air_humidity_pct: numberOrNull(row.air_humidity_pct),
-        soil_temp_c: numberOrNull(row.soil_temp_c),
-        soil_moisture_pct: numberOrNull(row.soil_moisture_pct),
-        soil_ec_ms_cm: numberOrNull(row.soil_ec_ms_cm),
-        soil_ph: numberOrNull(row.soil_ph),
+
+        air_temp_c: soilMeasurementValue(
+          row,
+          "air_temp_c",
+        ),
+
+        air_humidity_pct: soilMeasurementValue(
+          row,
+          "air_humidity_pct",
+        ),
+
+        soil_temp_c: soilMeasurementValue(
+          row,
+          "soil_temp_c",
+        ),
+
+        soil_moisture_pct: soilMeasurementValue(
+          row,
+          "soil_moisture_pct",
+        ),
+
+        soil_ec_ms_cm: soilMeasurementValue(
+          row,
+          "soil_ec_ms_cm",
+        ),
+
+        soil_ph: soilMeasurementValue(
+          row,
+          "soil_ph",
+        ),
       }))
       .reverse();
   }
@@ -256,7 +377,7 @@ export class ReadingRepository {
       `)
       .gte("environmental_readings.timestamp", since)
       .order("timestamp", { foreignTable: "environmental_readings", ascending: false })
-      .limit(1, { foreignTable: "environmental_readings" });
+      .limit(100, { foreignTable: "environmental_readings" });
 
     query = applyStationIdScope(query, scope);
 
@@ -265,12 +386,19 @@ export class ReadingRepository {
     if (error) throw error;
 
     const map = new Map<string, EnvironmentalReading>();
-    for (const row of (data ?? [])) {
-      const readings = row.environmental_readings as Record<string, unknown>[];
-      if (readings && readings.length > 0) {
-        map.set(row.id, mapReading(readings[0]));
+
+    for (const row of data ?? []) {
+      const readings = row.environmental_readings as
+        | Record<string, unknown>[]
+        | null;
+
+      const latest = mergeLatestWaterRows(readings ?? []);
+
+      if (latest) {
+        map.set(row.id, latest);
       }
     }
+
     return map;
   }
 
@@ -321,15 +449,23 @@ export class ReadingRepository {
     }));
   }
 
-  async getTrend24h(stationId: string, scope: RepositoryScope): Promise<TrendPoint[]> {
+  async getTrend24h(
+    stationId: string,
+    scope: RepositoryScope,
+  ): Promise<TrendPoint[]> {
     if (!canAccessStation(scope, stationId)) {
       return [];
     }
 
-    const since = new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString();
+    const since = new Date(
+      Date.now() - 24 * 60 * 60 * 1000,
+    ).toISOString();
+
     const { data, error } = await this.supabase
       .from("environmental_readings")
-      .select("timestamp, salinity, water_level, water_ec_ms_cm, water_temp_c")
+      .select(
+        "timestamp, salinity, water_level, water_ec_ms_cm, water_temp_c, fault_flags, ec_probe_status, ultrasonic_status",
+      )
       .eq("station_id", stationId)
       .gte("timestamp", since)
       .order("timestamp", { ascending: true });
@@ -339,33 +475,59 @@ export class ReadingRepository {
 
     return (data ?? []).map((row) => ({
       timestamp: row.timestamp as string,
-      salinity: numberOrNull(row.salinity),
-      water_level: numberOrNull(row.water_level),
-      water_ec_ms_cm: numberOrNull(row.water_ec_ms_cm),
-      water_temp_c: numberOrNull(row.water_temp_c),
+
+      salinity: waterMeasurementValue(row, "salinity"),
+      water_level: waterMeasurementValue(row, "water_level"),
+      water_ec_ms_cm: waterMeasurementValue(
+        row,
+        "water_ec_ms_cm",
+      ),
+      water_temp_c: waterMeasurementValue(
+        row,
+        "water_temp_c",
+      ),
     }));
   }
 
-  async getDailyComparison(scope: RepositoryScope, days = 7): Promise<DailyComparisonPoint[]> {
+  async getDailyComparison(
+    scope: RepositoryScope,
+    days = 7,
+  ): Promise<DailyComparisonPoint[]> {
     const since = `${localCalendarKey(days - 1)}T00:00:00+07:00`;
+
     let query = this.supabase
       .from("environmental_readings")
-      .select("timestamp, station_id, salinity, water_level, water_ec_ms_cm, water_temp_c")
+      .select(
+        "timestamp, station_id, salinity, water_level, water_ec_ms_cm, water_temp_c, fault_flags, ec_probe_status, ultrasonic_status",
+      )
       .gte("timestamp", since)
       .order("timestamp", { ascending: true });
 
     query = applyStationScope(query, scope);
 
     const { data: firstPage, error } = await query.range(0, 999);
+
     const data = firstPage ?? [];
-    if (!error && days > 30) {
-      for (let offset = 1000; data.length === offset; offset += 1000) {
+
+    // Fetch every page. Supabase/PostgREST can cap a response at 1,000 rows.
+    if (!error) {
+      for (
+        let offset = 1000;
+        data.length === offset;
+        offset += 1000
+      ) {
         const page = await query.range(offset, offset + 999);
+
         if (page.error) throw page.error;
+
         data.push(...(page.data ?? []));
       }
     }
-    if (isMissingTableError(error)) return this.emptyDailyComparison(days);
+
+    if (isMissingTableError(error)) {
+      return this.emptyDailyComparison(days);
+    }
+
     if (error) throw error;
 
     const buckets = new Map<
@@ -379,32 +541,79 @@ export class ReadingRepository {
       }
     >();
 
-    for (const row of data ?? []) {
+    for (const row of data) {
       const key = dateKey(row.timestamp as string);
-      const bucket = buckets.get(key) ?? { salinity: [], tideLevel: [], waterEc: [], waterTemp: [], soilEc: [] };
 
-      // environmental_readings only carries salinity/water_level — soil EC
-      // has no real column here and must never be derived from these fields.
-      const salinity = numberOrNull(row.salinity);
-      const waterLevel = numberOrNull(row.water_level);
-      if (salinity !== null) bucket.salinity.push(salinity);
-      if (waterLevel !== null) bucket.tideLevel.push(waterLevel);
-      const waterEc = numberOrNull(row.water_ec_ms_cm);
-      const waterTemp = numberOrNull(row.water_temp_c);
-      if (waterEc !== null) bucket.waterEc.push(waterEc);
-      if (waterTemp !== null) bucket.waterTemp.push(waterTemp);
+      const bucket = buckets.get(key) ?? {
+        salinity: [],
+        tideLevel: [],
+        waterEc: [],
+        waterTemp: [],
+        soilEc: [],
+      };
+
+      const salinity = waterMeasurementValue(
+        row,
+        "salinity",
+      );
+
+      const waterLevel = waterMeasurementValue(
+        row,
+        "water_level",
+      );
+
+      const waterEc = waterMeasurementValue(
+        row,
+        "water_ec_ms_cm",
+      );
+
+      const waterTemp = waterMeasurementValue(
+        row,
+        "water_temp_c",
+      );
+
+      if (salinity !== null) {
+        bucket.salinity.push(salinity);
+      }
+
+      if (waterLevel !== null) {
+        bucket.tideLevel.push(waterLevel);
+      }
+
+      if (waterEc !== null) {
+        bucket.waterEc.push(waterEc);
+      }
+
+      if (waterTemp !== null) {
+        bucket.waterTemp.push(waterTemp);
+      }
 
       buckets.set(key, bucket);
     }
 
-    const keys = Array.from({ length: days }, (_, index) => {
-      const date = new Date(Date.now() - (days - index - 1) * 24 * 60 * 60 * 1000);
-      return dateKey(date.toISOString());
-    });
+    const keys = Array.from(
+      { length: days },
+      (_, index) => {
+        const date = new Date(
+          Date.now() -
+            (days - index - 1) * 24 * 60 * 60 * 1000,
+        );
 
-    const average = (values: number[], decimals: number): number | null =>
+        return dateKey(date.toISOString());
+      },
+    );
+
+    const average = (
+      values: number[],
+      decimals: number,
+    ): number | null =>
       values.length > 0
-        ? Number((values.reduce((sum, value) => sum + value, 0) / values.length).toFixed(decimals))
+        ? Number(
+            (
+              values.reduce((sum, value) => sum + value, 0) /
+              values.length
+            ).toFixed(decimals),
+          )
         : null;
 
     return keys.map((key) => {
@@ -412,12 +621,35 @@ export class ReadingRepository {
 
       return {
         date: shortDateLabel(key),
-        tideLevel: average(bucket?.tideLevel ?? [], 1),
-        salinity: average(bucket?.salinity ?? [], 2),
-        waterEc: average(bucket?.waterEc ?? [], 3),
-        waterTemp: average(bucket?.waterTemp ?? [], 1),
-        soilEc: average(bucket?.soilEc ?? [], 2),
-        readingCount: (bucket?.tideLevel.length ?? 0) + (bucket?.salinity.length ?? 0),
+
+        tideLevel: average(
+          bucket?.tideLevel ?? [],
+          1,
+        ),
+
+        salinity: average(
+          bucket?.salinity ?? [],
+          2,
+        ),
+
+        waterEc: average(
+          bucket?.waterEc ?? [],
+          3,
+        ),
+
+        waterTemp: average(
+          bucket?.waterTemp ?? [],
+          1,
+        ),
+
+        soilEc: average(
+          bucket?.soilEc ?? [],
+          2,
+        ),
+
+        readingCount:
+          (bucket?.tideLevel.length ?? 0) +
+          (bucket?.salinity.length ?? 0),
       };
     });
   }
@@ -447,16 +679,24 @@ export class ReadingRepository {
     const since = `${localCalendarKey(days - 1)}T00:00:00+07:00`;
     const query = this.supabase
       .from("soil_readings")
-      .select("timestamp, air_temp_c, air_humidity_pct, soil_temp_c, soil_moisture_pct, soil_ec_ms_cm, soil_ph")
+      .select(
+        "timestamp, fault_flags, air_temp_c, air_humidity_pct, soil_temp_c, soil_moisture_pct, soil_ec_ms_cm, soil_ph",
+      )
       .eq("station_id", stationId)
       .gte("timestamp", since)
       .order("timestamp", { ascending: true });
     const { data: firstPage, error } = await query.range(0, 999);
     const data = firstPage ?? [];
-    if (!error && days > 30) {
-      for (let offset = 1000; data.length === offset; offset += 1000) {
+    if (!error) {
+      for (
+        let offset = 1000;
+        data.length === offset;
+        offset += 1000
+      ) {
         const page = await query.range(offset, offset + 999);
+
         if (page.error) throw page.error;
+
         data.push(...(page.data ?? []));
       }
     }
@@ -492,7 +732,7 @@ export class ReadingRepository {
         };
 
       for (const metric of metrics) {
-        const value = numberOrNull(row[metric]);
+        const value = soilMeasurementValue(row, metric);
         // A null probe contributes nothing rather than dragging the mean
         // toward zero.
         if (value !== null) bucket.values[metric].push(value);

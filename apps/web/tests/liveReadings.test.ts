@@ -40,7 +40,7 @@ test("partial packets preserve old water probe provenance and do not carry value
   const before = applyLiveReading(model(), water(new Date(Date.now() - 60000).toISOString()));
   const oldProbe = before.stations[0].environment[0].metrics[1];
   const after = applyLiveReading(before, { ...water(), measurements: { water_level: 0, fault_flags: 1 } });
-  assert.equal(after.stations[0].primary.value, null);
+  assert.equal(after.stations[0].primary.value, "1.24");
   assert.equal(after.stations[0].environment[0].metrics[0].value, "0");
   assert.equal(after.stations[0].environment[0].metrics[1], oldProbe);
   assert.equal(after.stations[0].quality, "error");

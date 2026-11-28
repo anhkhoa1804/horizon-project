@@ -65,9 +65,13 @@ function localDaysAgo(daysAgo: number, localHour: number, localMinute = 0): stri
   return new Date(Date.UTC(y, m, d, localHour - 7, localMinute)).toISOString();
 }
 
-function soilRow(timestamp: string, overrides: Record<string, unknown> = {}) {
+function soilRow(
+  timestamp: string,
+  overrides: Record<string, unknown> = {},
+) {
   return {
     timestamp,
+    fault_flags: 0,
     air_temp_c: "30.0",
     air_humidity_pct: "70.0",
     soil_temp_c: "28.0",
@@ -79,6 +83,32 @@ function soilRow(timestamp: string, overrides: Record<string, unknown> = {}) {
 }
 
 describe("ReadingRepository.getDailySoilTrend", () => {
+  it("preserves genuine zero soil moisture but rejects zero sensor-failure values", async () => {
+    const day = 1;
+
+    const { client } = fakeSupabase([
+      soilRow(localDaysAgo(day, 9), {
+        soil_moisture_pct: "0",
+        soil_ec_ms_cm: "0",
+        soil_ph: "0",
+      }),
+    ]);
+
+    const repo = new ReadingRepository(client);
+    const result = await repo.getDailySoilTrend(
+      "STATION_02",
+      adminScope,
+      7,
+    );
+
+    const bucket = result.find((item) => item.readingCount === 1);
+
+    assert.ok(bucket);
+    assert.equal(bucket.soil_moisture_pct, 0);
+    assert.equal(bucket.soil_ec_ms_cm, null);
+    assert.equal(bucket.soil_ph, null);
+  });
+
   it("returns a full set of empty day slots when the scope cannot access the station", async () => {
     const { client, calls } = fakeSupabase([]);
     const repo = new ReadingRepository(client);

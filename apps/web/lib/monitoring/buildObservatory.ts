@@ -310,6 +310,13 @@ function buildRealStation(
     observedAt: timestamp ?? undefined,
   };
 
+  const provenanceAt = (
+    observedAt?: string,
+  ): DataProvenance => ({
+    ...provenance,
+    observedAt: observedAt ?? timestamp ?? undefined,
+  });
+
   const base = {
     id,
     name: stationText(profile.id, dict).name,
@@ -329,20 +336,80 @@ function buildRealStation(
   };
 
   if (profile.kind === "soil") {
+    const soilObservedAt = (
+      field:
+        | "air_temp_c"
+        | "air_humidity_pct"
+        | "soil_temp_c"
+        | "soil_moisture_pct"
+        | "soil_ec_ms_cm"
+        | "soil_ph",
+    ) =>
+      soilReading?.metric_timestamps?.[field] ??
+      soilReading?.timestamp ??
+      undefined;
     return {
       ...base,
       kind: "soil",
       quality: soilReading ? soilQualityFromFlags(soilReading.fault_flags) : null,
       faultFlags: soilReading ? soilReading.fault_flags : null,
-      primary: metric("Độ ẩm đất", soilReading?.soil_moisture_pct, 1, "%", provenance, "moisture"),
+      primary: metric(
+        "Độ ẩm đất",
+        soilReading?.soil_moisture_pct,
+        1,
+        "%",
+        provenanceAt(soilObservedAt("soil_moisture_pct")),
+        "moisture",
+      ),
       environment: [
         {
           domain: "soil",
           label: "Đất",
           metrics: [
-            metric("EC đất", soilReading?.soil_ec_ms_cm, 2, "mS/cm", provenance, "ec"),
-            metric("Độ pH", soilReading?.soil_ph, 1, undefined, provenance, "ph"),
-            metric("Nhiệt độ đất", soilReading?.soil_temp_c, 1, "°C", provenance, "temperature"),
+            metric(
+              "EC đất",
+              soilReading?.soil_ec_ms_cm,
+              2,
+              "mS/cm",
+              provenanceAt(soilObservedAt("soil_ec_ms_cm")),
+              "ec",
+            ),
+
+            metric(
+              "Độ pH",
+              soilReading?.soil_ph,
+              1,
+              undefined,
+              provenanceAt(soilObservedAt("soil_ph")),
+              "ph",
+            ),
+
+            metric(
+              "Nhiệt độ đất",
+              soilReading?.soil_temp_c,
+              1,
+              "°C",
+              provenanceAt(soilObservedAt("soil_temp_c")),
+              "temperature",
+            ),
+
+            metric(
+              "Nhiệt độ",
+              soilReading?.air_temp_c,
+              1,
+              "°C",
+              provenanceAt(soilObservedAt("air_temp_c")),
+              "temperature",
+            ),
+
+            metric(
+              "Độ ẩm",
+              soilReading?.air_humidity_pct,
+              1,
+              "%",
+              provenanceAt(soilObservedAt("air_humidity_pct")),
+              "humidity",
+            ),
           ],
         },
         {
@@ -379,6 +446,34 @@ function buildRealStation(
   }
 
   const reading = snapshot?.reading ?? null;
+  const waterObservedAt = (
+    field:
+      | "salinity"
+      | "water_level"
+      | "water_ec_ms_cm"
+      | "water_temp_c",
+  ) =>
+    reading?.metric_timestamps?.[field] ??
+    reading?.timestamp ??
+    undefined;
+
+  const waterEcValue =
+    reading?.water_ec_ms_cm ??
+    latestWaterProbe?.water_ec_ms_cm;
+
+  const waterEcObservedAt =
+    reading?.water_ec_ms_cm != null
+      ? waterObservedAt("water_ec_ms_cm")
+      : latestWaterProbe?.timestamp;
+
+  const waterTempValue =
+    reading?.water_temp_c ??
+    latestWaterProbe?.water_temp_c;
+
+  const waterTempObservedAt =
+    reading?.water_temp_c != null
+      ? waterObservedAt("water_temp_c")
+      : latestWaterProbe?.timestamp;
   const probeProvenance: DataProvenance = latestWaterProbe
     ? { origin: "telemetry", source: "Quan trắc trực tiếp", observedAt: latestWaterProbe.timestamp }
     : unavailable("Chưa có quan trắc EC/nhiệt độ nước");
@@ -388,27 +483,43 @@ function buildRealStation(
     quality: reading ? qualityFor(profile, reading) : null,
     faultFlags: reading && typeof reading.fault_flags === "number" ? reading.fault_flags : null,
     probeStatus: reading ? { ec: reading.ec_probe_status ?? null, ultrasonic: reading.ultrasonic_status ?? null } : null,
-    primary: metric("Độ mặn", reading?.salinity, 2, "‰", provenance, "salinity"),
+    primary: metric(
+      "Độ mặn",
+      reading?.salinity,
+      2,
+      "‰",
+      provenanceAt(waterObservedAt("salinity")),
+      "salinity",
+    ),
     environment: [
       {
         domain: "water",
         label: "Nước",
         metrics: [
-          metric("Mực nước", reading?.water_level, 0, "cm", provenance, "waterLevel"),
+          metric(
+            "Mực nước",
+            reading?.water_level,
+            0,
+            "cm",
+            provenanceAt(waterObservedAt("water_level")),
+            "waterLevel",
+          ),
+
           metric(
             "EC nước",
-            reading?.water_ec_ms_cm ?? latestWaterProbe?.water_ec_ms_cm,
+            waterEcValue,
             3,
             "mS/cm",
-            reading?.water_ec_ms_cm != null ? provenance : probeProvenance,
+            provenanceAt(waterEcObservedAt),
             "waterEc",
           ),
+
           metric(
             "Nhiệt độ nước",
-            reading?.water_temp_c ?? latestWaterProbe?.water_temp_c,
+            waterTempValue,
             1,
             "°C",
-            reading?.water_temp_c != null ? provenance : probeProvenance,
+            provenanceAt(waterTempObservedAt),
             "waterTemp",
           ),
         ],

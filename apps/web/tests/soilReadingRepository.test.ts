@@ -4,34 +4,51 @@ import { ReadingRepository } from "@/lib/repositories/readingRepository";
 import type { AppSupabase } from "@/lib/repositories/base";
 import type { RepositoryScope } from "@/types";
 
-function fakeSupabase(data: Record<string, unknown> | null, error: { code: string } | null = null) {
+function fakeSupabase(
+  data: Record<string, unknown> | null,
+  error: { code: string } | null = null,
+) {
   const calls: { method: string; args: unknown[] }[] = [];
-  const chain = {
+  const rows = data ? [data] : [];
+
+  const chain: Record<string, unknown> = {
     from(table: string) {
       calls.push({ method: "from", args: [table] });
       return chain;
     },
+
     select(cols: string) {
       calls.push({ method: "select", args: [cols] });
       return chain;
     },
+
     eq(col: string, val: unknown) {
       calls.push({ method: "eq", args: [col, val] });
       return chain;
     },
+
     order(col: string, opts: unknown) {
       calls.push({ method: "order", args: [col, opts] });
       return chain;
     },
+
     limit(n: number) {
       calls.push({ method: "limit", args: [n] });
       return chain;
     },
-    async maybeSingle() {
-      return { data, error };
+
+    then(resolve: (value: {
+      data: Record<string, unknown>[];
+      error: unknown;
+    }) => unknown) {
+      return Promise.resolve({ data: rows, error }).then(resolve);
     },
   };
-  return { client: chain as unknown as AppSupabase, calls };
+
+  return {
+    client: chain as unknown as AppSupabase,
+    calls,
+  };
 }
 
 const adminScope: RepositoryScope = { userId: "admin-1", role: "admin", stationIds: [] };
