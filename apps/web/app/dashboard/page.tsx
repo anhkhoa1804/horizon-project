@@ -1,11 +1,13 @@
 import { getPublicRealtimeConfig, getPublicLiveSnapshot } from "@/lib/monitoring/publicRealtime";
 import { applyLiveReading } from "@/lib/monitoring/liveReadings";
+import { unstable_cache } from "next/cache";
 import { Suspense } from "react";
 import { FlaskConical } from "lucide-react";
 import { getObservatoryViewModel } from "@/lib/monitoring/buildObservatory";
 import { getExternalWeather } from "@/lib/external/weather";
 import { applyDevSoilFixture } from "@/lib/dev/soilFixture";
 import { getI18n } from "@/lib/i18n/server";
+import { getDictionary, type Locale } from "@/lib/i18n";
 import { ObservatoryCanvas } from "@/components/monitoring/observatory-canvas";
 import { loadThresholdRegistry, loadSoilWaterModels } from "@/lib/monitoring/thresholds";
 import { HashScroll } from "@/components/ui/hash-scroll";
@@ -14,6 +16,15 @@ import { ToolPageHeading } from "@/components/layout/tool-page-heading";
 import { ObservatoryLoading } from "@/components/monitoring/observatory-loading";
 
 export const revalidate = 60;
+
+// Cache the heavy multi-month real observatory snapshot briefly so repeat visits
+// do not re-paginate raw telemetry on every request. Fresh latest readings from
+// `observatory_live_readings` are still fetched uncached and overlaid on top.
+const getCachedRealObservatory = unstable_cache(
+  async (locale: Locale) => getObservatoryViewModel("real", getDictionary(locale)),
+  ["observatory-real-model-v1"],
+  { revalidate: 120 },
+);
 
 // Demo mode: ?mode=demo. Never activated silently — it takes an explicit,
 // visible query param, defaults to real, makes no repository calls
@@ -26,28 +37,18 @@ function resolveMode(raw: string | string[] | undefined): "real" | "demo" {
 }
 
 async function MonitoringContent({ mode }: { mode: "real" | "demo" }) {
-  const { dict } = await getI18n();
-  // External context is fetched alongside the model. It shares the canvas but
-  // never the provenance — see lib/monitoring/signals.ts. A failure here
-  // resolves to null and costs the page nothing.
-  //
-  // The dictionary is threaded INTO the builder rather than applied at render
-  // because the view model bakes station names, the gateway capability note
-  // and the whole reference panel as strings. Building it language-blind is
-  // what left "Trạm Nước" untranslated on the English observatory.
-  const [snapshot, weather, latest] = await Promise.all([
-    getObservatoryViewModel(mode, dict),
+  const { dict, locale } = await getI18n();
+  // Fetch the model, live snapshot, external weather, and threshold registry in
+  // one flat Promise.all — no sequential waves.
+  const [snapshot, weather, latest, thresholds, soilModels] = await Promise.all([
+    mode === "real" ? getCachedRealObservatory(locale) : getObservatoryViewModel(mode, dict),
     getExternalWeather(),
     mode === "real" ? getPublicLiveSnapshot() : Promise.resolve([]),
-  ]);
-  // Development-only STATION_02 soil fixture (flag OFF by default, impossible in production, real data wins).
-  const { model } = applyDevSoilFixture(latest.reduce(applyLiveReading, snapshot));
-  // The registry is public: the basis for every interpretation is part of what
-  // this page publishes, not operator-only configuration.
-  const [thresholds, soilModels] = await Promise.all([
     loadThresholdRegistry(),
     loadSoilWaterModels(),
   ]);
+  // Development-only STATION_02 soil fixture (flag OFF by default, impossible in production, real data wins).
+  const { model } = applyDevSoilFixture(latest.reduce(applyLiveReading, snapshot));
 
   return (
     <>

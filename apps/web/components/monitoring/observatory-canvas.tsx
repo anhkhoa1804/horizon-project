@@ -2,10 +2,11 @@
 
 import { useEffect, useMemo, useState } from "react";
 import { useLiveObservatory } from "./use-live-observatory";
+import { fieldQuality } from "@/lib/monitoring/soilFaults";
 import { LiveSignalIndicator, LiveSignalContext } from "./live-signal-indicator";
 import { DangerHeatmap } from "./danger-heatmap";
 import type { PublicRealtimeConfig } from "@/lib/monitoring/publicRealtime";
-import { Check, CloudRain, Droplets, Eye, OctagonAlert, Sprout, Thermometer, TriangleAlert, Waves, Wind, Zap } from "lucide-react";
+import { Check, CircleAlert, CircleHelp, Clock, CloudRain, Droplets, Eye, OctagonAlert, Sprout, Thermometer, TriangleAlert, Waves, WifiOff, Wind, Wrench, Zap } from "lucide-react";
 import { MapStation, StationNetworkMap } from "@/components/dashboard/station-network-map";
 import { ObservationLog } from "@/components/monitoring/observation-log";
 import type { ExternalWeather } from "@/lib/external/weather";
@@ -138,6 +139,15 @@ const STATUS_ICON: Record<MetricStatus["level"], typeof Check> = {
   watch: Eye,
   warn: TriangleAlert,
   critical: OctagonAlert,
+};
+
+const GRAY_REASON_ICON: Partial<Record<DisplayKey, typeof Check>> = {
+  sensorFault: Wrench,
+  stale: Clock,
+  offline: WifiOff,
+  suspect: CircleAlert,
+  unknownFreshness: CircleHelp,
+  unknownQuality: CircleHelp,
 };
 
 /** Reasons worth printing under a single reading (the data itself is the problem). */
@@ -335,29 +345,43 @@ function RegionHeader({
   const statusText = status ? (status.labelKey ? dict.assessment[status.labelKey] : dict.alerts[STATUS_LABEL[status.level]]) : null;
   const loading = useObservatoryLoading();
   if (loading) { status = null; grayReason = null; }
+  const StatusIcon = status ? STATUS_ICON[status.level] : null;
+  const GrayIcon = grayReason ? (GRAY_REASON_ICON[grayReason] ?? CircleHelp) : null;
+  const isFault = grayReason === "sensorFault";
   return (
-    <div className="region-heading flex min-w-0 items-center gap-1.5 text-foreground-muted">
+    <div className="region-heading flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-1 text-foreground-muted">
       <Icon className="h-3.5 w-3.5 shrink-0" aria-hidden />
       <span className="region-heading-title text-[11px] font-medium uppercase tracking-[0.06em]">{title}</span><LiveSignalIndicator />
-      {status && !status.tone ? (
+      {status ? (
         <>
           <span aria-hidden className="shrink-0 text-[11px] opacity-50">
             ·
           </span>
-          {(() => { const StatusIcon = STATUS_ICON[status.level]; return <StatusIcon className="h-3 w-3 shrink-0" aria-hidden />; })()}
-          <span title={`${statusText} · ${dict.monitoring.statusBasis[status.basis]}`} aria-label={`${statusText} · ${dict.monitoring.statusBasis[status.basis]}`} className="region-heading-status text-[10px] font-medium text-foreground">
+          {StatusIcon ? <StatusIcon className={cn("h-3 w-3 shrink-0", status.tone === "white" && "text-foreground-subtle")} aria-hidden /> : null}
+          <span
+            title={`${statusText} · ${dict.monitoring.statusBasis[status.basis]}`}
+            aria-label={`${statusText} · ${dict.monitoring.statusBasis[status.basis]}`}
+            className={cn(
+              "region-heading-status text-[10px] font-medium leading-tight",
+              status.tone === "white" ? "text-foreground-subtle" : "text-foreground",
+            )}
+          >
             {statusText}
           </span>
         </>
-      ) : status?.tone ? (
-        // Assessed statuses are carried by the tint; the words stay available to assistive technology.
-        <span className="sr-only">{statusText}</span>
       ) : grayReason ? (
         <>
           <span aria-hidden className="shrink-0 text-[11px] opacity-50">
             ·
           </span>
-          <span data-gray-reason={grayReason} className="region-heading-status text-[10px] font-medium text-foreground-subtle">
+          {GrayIcon ? <GrayIcon className={cn("h-3 w-3 shrink-0", isFault ? "text-[var(--h-fault)]" : "text-foreground-subtle")} aria-hidden /> : null}
+          <span
+            data-gray-reason={grayReason}
+            className={cn(
+              "region-heading-status text-[10px] font-medium leading-tight",
+              isFault ? "text-[var(--h-fault)]" : "text-foreground-subtle",
+            )}
+          >
             {dict.assessment[grayReason]}
           </span>
         </>
@@ -430,7 +454,7 @@ function SoilPairCard({
 }: {
   icon: typeof Waves;
   title: string;
-  readings: { label: string; metric: ObservatoryMetric | null | undefined; status: MetricStatus | null; reason?: DisplayKey | null }[];
+  readings: { label: string; metric: ObservatoryMetric | null | undefined; status: MetricStatus | null; reason?: DisplayKey | null; fault?: boolean }[];
   status: ToneStatus | null;
   grayReason?: DisplayKey | null;
   dict: Dictionary;
@@ -472,7 +496,7 @@ function SoilPairCard({
               </p>
               <p className="mt-1.5 truncate text-[11px] text-foreground-subtle">
                 {(() => {
-                  if (!has) return dict.common.noData;
+                  if (!has) return r.fault || r.reason === "sensorFault" ? dict.assessment.sensorFault : dict.common.noData;
                   const reason = r.reason && PER_READING_REASONS.has(r.reason) ? dict.assessment[r.reason] : stale ? dict.freshness.stale : null;
                   // Old data says HOW old ("Dữ liệu cũ · 1 ngày trước"), so a reader can judge it rather than guess.
                   const old = r.reason === "stale" || r.reason === "offline" || (!r.reason && stale);
@@ -521,6 +545,7 @@ function ObservatoryBento({
   // lib/monitoring/displayStatus.ts. Before the browser knows the time (first render) nothing
   // is coloured: guessing freshness would be the very claim this layer exists to avoid.
   const nowMs = useNowMs();
+  const soilFault = (quantity: string) => !isDemo && fieldQuality(quantity, soil?.station?.faultFlags ?? null) === "error";
   const verdictOf = (metric: ObservatoryMetric | null | undefined, quantity: string, group: SignalGroup | undefined): MetricVerdict | null =>
     isDemo ? null : verdictFor(metric, quantity, { rows: thresholds, nowMs, stationQuality: group?.station?.quality ?? null, faultFlags: group?.station?.faultFlags ?? null, probeStatus: group?.station?.probeStatus ?? null, series: series["24h"]?.points, history: series.year?.points ?? series["30d"]?.points });
   const advisoryStatus = (metric: ObservatoryMetric | null | undefined, quantity: string, group?: SignalGroup): MetricStatus | null =>
@@ -628,8 +653,8 @@ function ObservatoryBento({
         icon={Zap}
         title={dict.monitoring.soilChemistry}
         readings={[
-          { label: dict.monitoring.bulkEc, metric: soilEc, status: advisoryStatus(soilEc, "soil_ec_bulk", soil), reason: verdictOf(soilEc, "soil_ec_bulk", soil)?.display.key },
-          { label: dict.metricLabels.ph, metric: soilPh, status: advisoryStatus(soilPh, "soil_ph", soil), reason: verdictOf(soilPh, "soil_ph", soil)?.display.key },
+          { label: dict.monitoring.bulkEc, metric: soilEc, status: advisoryStatus(soilEc, "soil_ec_bulk", soil), reason: verdictOf(soilEc, "soil_ec_bulk", soil)?.display.key, fault: soilFault("soil_ec_bulk") },
+          { label: dict.metricLabels.ph, metric: soilPh, status: advisoryStatus(soilPh, "soil_ph", soil), reason: verdictOf(soilPh, "soil_ph", soil)?.display.key, fault: soilFault("soil_ph") },
         ]}
         status={soilChemistryRegion.status}
         grayReason={soilChemistryRegion.grayReason}
@@ -679,8 +704,8 @@ function ObservatoryBento({
         icon={Sprout}
         title={dict.monitoring.soilConditions}
         readings={[
-          { label: dict.metricLabels.moisture, metric: soilMoisture, status: advisoryStatus(soilMoisture, "soil_moisture", soil), reason: verdictOf(soilMoisture, "soil_moisture", soil)?.display.key },
-          { label: dict.metricLabels.soilTemp, metric: soilTemp, status: advisoryStatus(soilTemp, "soil_temp", soil), reason: verdictOf(soilTemp, "soil_temp", soil)?.display.key },
+          { label: dict.metricLabels.moisture, metric: soilMoisture, status: advisoryStatus(soilMoisture, "soil_moisture", soil), reason: verdictOf(soilMoisture, "soil_moisture", soil)?.display.key, fault: soilFault("soil_moisture") },
+          { label: dict.metricLabels.soilTemp, metric: soilTemp, status: advisoryStatus(soilTemp, "soil_temp", soil), reason: verdictOf(soilTemp, "soil_temp", soil)?.display.key, fault: soilFault("soil_temp") },
         ]}
         status={soilConditionsRegion.status}
         grayReason={soilConditionsRegion.grayReason}

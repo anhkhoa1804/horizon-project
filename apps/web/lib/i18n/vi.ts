@@ -142,6 +142,7 @@ export const vi = {
     normal: "Bình thường",
     highSalinity: "Cảnh báo độ mặn",
     sensorFault: "Lỗi cảm biến",
+    sensorRecovered: "Cảm biến đã phục hồi",
     lowBattery: "Pin yếu",
     offline: "Tín hiệu yếu",
     noDetail: "Không có chi tiết bổ sung",

@@ -270,20 +270,39 @@ export function StationNetworkMap({
           // three labels anchored "top" therefore overlapped into an unreadable
           // stack. Fanning them — above, right, below — separates the text
           // without moving a single marker off its surveyed position.
-          const placement = [
-            { direction: "top" as const, offset: [0, -11] as [number, number] },
-            { direction: "right" as const, offset: [11, 0] as [number, number] },
-            { direction: "bottom" as const, offset: [0, 11] as [number, number] },
-          ][records.length % 3];
+          const shortCode =
+            station.id === "STATION_01" ? "W" : station.id === "STATION_02" ? "S" : station.id === "STATION_03" ? "G" : station.name.slice(0, 1);
 
-          const label = document.createElement("span");
-          label.textContent = station.name;
-          marker.bindTooltip(label, {
-            direction: placement.direction,
-            offset: placement.offset,
-            permanent: true,
-            className: "horizon-marker-label",
-          });
+          if (variant === "grid") {
+            const badge = document.createElement("span");
+            badge.textContent = shortCode;
+            badge.style.cssText = "font-size:10px;font-weight:700;line-height:1;padding:0;letter-spacing:0;";
+            const placement = [
+              { direction: "top" as const, offset: [0, -9] as [number, number] },
+              { direction: "right" as const, offset: [9, 0] as [number, number] },
+              { direction: "bottom" as const, offset: [0, 9] as [number, number] },
+            ][records.length % 3];
+            marker.bindTooltip(badge, {
+              direction: placement.direction,
+              offset: placement.offset,
+              permanent: true,
+              className: "horizon-marker-label",
+            });
+          } else {
+            const placement = [
+              { direction: "top" as const, offset: [0, -11] as [number, number] },
+              { direction: "right" as const, offset: [11, 0] as [number, number] },
+              { direction: "bottom" as const, offset: [0, 11] as [number, number] },
+            ][records.length % 3];
+            const label = document.createElement("span");
+            label.textContent = station.name;
+            marker.bindTooltip(label, {
+              direction: placement.direction,
+              offset: placement.offset,
+              permanent: true,
+              className: "horizon-marker-label",
+            });
+          }
           if (interactive) {
             // Routed through the canonical helper like every other station
             // link. The map only ever receives pilot stations (its callers
@@ -584,7 +603,7 @@ export function StationNetworkMap({
     );
   }
 
-  return (
+  const mapDiv = (
     <div
       ref={containerRef}
       className={cn(
@@ -612,4 +631,29 @@ export function StationNetworkMap({
       }
     />
   );
+
+  if (variant === "grid" && stations.length > 0) {
+    return (
+      <div className="relative h-full w-full">
+        {mapDiv}
+        <ul
+          aria-label={dict.map.eyebrow}
+          className="pointer-events-none absolute bottom-2 left-2 z-[400] flex flex-wrap gap-x-2.5 gap-y-0.5 rounded-md border border-border/70 bg-surface/90 px-2 py-1 text-[10px] leading-tight text-foreground backdrop-blur-sm"
+        >
+          {stations.map((s) => {
+            const code =
+              s.id === "STATION_01" ? "W" : s.id === "STATION_02" ? "S" : s.id === "STATION_03" ? "G" : s.name.slice(0, 1);
+            return (
+              <li key={s.id} className="inline-flex items-center gap-1 whitespace-nowrap">
+                <strong className="font-bold text-[#c94b44]">{code}</strong>
+                <span>{s.name}</span>
+              </li>
+            );
+          })}
+        </ul>
+      </div>
+    );
+  }
+
+  return mapDiv;
 }

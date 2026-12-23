@@ -153,13 +153,6 @@ async function buildRealObservatory(dict: Dictionary): Promise<ObservatoryViewMo
 
   try {
     const { repos, scope } = context;
-    const [allSnapshots, soilReading, recentAlerts, threshold] = await Promise.all([
-      repos.readings.getSnapshots(scope),
-      repos.readings.getLatestSoilReadingByStation("STATION_02", scope),
-      repos.alerts.getRecent(10, scope),
-      repos.readings.getDefaultSalinityThreshold(),
-    ]);
-
     // Only STATION_01 (water) has a real per-point trend source —
     // environmental_readings never carries soil/gateway rows.
     // Retain at least six months, including across New Year; charts use the final 7/30 days.
@@ -167,7 +160,21 @@ async function buildRealObservatory(dict: Dictionary): Promise<ObservatoryViewMo
     const today = new Date(todayKey + "T12:00:00+07:00");
     const yearDays = Math.max(190, Math.round((today.getTime() - new Date(`${todayKey.slice(0,4)}-01-01T12:00:00+07:00`).getTime()) / 86400000) + 1);
     const since24h = new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString();
-    const [trend24h, soil24h, daily30, dailySoil30, weather24h] = await Promise.all([
+    const [
+      allSnapshots,
+      soilReading,
+      recentAlerts,
+      threshold,
+      trend24h,
+      soil24h,
+      daily30,
+      dailySoil30,
+      weather24h,
+    ] = await Promise.all([
+      repos.readings.getSnapshots(scope),
+      repos.readings.getLatestSoilReadingByStation("STATION_02", scope),
+      repos.alerts.getRecent(10, scope),
+      repos.readings.getDefaultSalinityThreshold(),
       repos.readings.getTrend24h("STATION_01", scope),
       repos.readings.getSoilTrend("STATION_02", scope, { sinceIso: since24h }),
       repos.readings.getDailyComparison(scope, yearDays),

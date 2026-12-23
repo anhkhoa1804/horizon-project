@@ -1,4 +1,4 @@
-import type { DbPort } from "./dbPort.js";
+import type { DbPort, SoilStateContext } from "./dbPort.js";
 import type { EnvironmentalEventRow, EnvironmentalReadingRow, IngestionAuditLogRow, OtaInfo, SoilReadingRow, StationHealthRow } from "./types.js";
 
 interface RestResult {
@@ -146,6 +146,99 @@ export class SupabaseDb implements DbPort {
     if (!result.ok) {
       throw new Error(result.text || `event insert failed with status ${result.status}`);
     }
+  }
+
+  public async getLatestEvent(
+    stationId: string,
+    eventType: EnvironmentalEventRow["event_type"],
+  ): Promise<{ timestamp: number; details?: Record<string, unknown> } | null> {
+    const result = await this.request(
+      "environmental_events",
+      "GET",
+      undefined,
+      `?station_id=eq.${encodeURIComponent(stationId)}&event_type=eq.${encodeURIComponent(eventType)}&select=timestamp,details&order=timestamp.desc&limit=1`,
+    );
+
+    if (!result.ok) {
+      return null;
+    }
+
+    const rows = JSON.parse(result.text) as Array<{ timestamp?: string; details?: Record<string, unknown> }>;
+    if (!Array.isArray(rows) || rows.length === 0 || !rows[0].timestamp) {
+      return null;
+    }
+
+    const ms = Date.parse(rows[0].timestamp);
+    if (!Number.isFinite(ms)) {
+      return null;
+    }
+
+    return {
+      timestamp: Math.floor(ms / 1000),
+      details: rows[0].details,
+    };
+  }
+
+  public async getSoilStateContext(stationId: string, readingTimestamp: number): Promise<SoilStateContext> {
+    const iso = new Date(readingTimestamp * 1000).toISOString();
+    const [prevRes, newerRes] = await Promise.all([
+      this.request(
+        "soil_readings",
+        "GET",
+        undefined,
+        `?station_id=eq.${encodeURIComponent(stationId)}&timestamp=lt.${encodeURIComponent(iso)}&select=timestamp,fault_flags,air_temp_c,air_humidity_pct,soil_temp_c,soil_moisture_pct,soil_ec_ms_cm,soil_ph&order=timestamp.desc&limit=1`,
+      ),
+      this.request(
+        "soil_readings",
+        "GET",
+        undefined,
+        `?station_id=eq.${encodeURIComponent(stationId)}&timestamp=gt.${encodeURIComponent(iso)}&select=timestamp&limit=1`,
+      ),
+    ]);
+
+    const newerRows = newerRes.ok ? (JSON.parse(newerRes.text) as Array<{ timestamp?: string }>) : [];
+    const hasNewer = Array.isArray(newerRows) && newerRows.length > 0;
+
+    if (!prevRes.ok) {
+      return { previous: null, hasNewer };
+    }
+
+    const prevRows = JSON.parse(prevRes.text) as Array<{
+      timestamp?: string;
+      fault_flags?: number;
+      air_temp_c?: number | null;
+      air_humidity_pct?: number | null;
+      soil_temp_c?: number | null;
+      soil_moisture_pct?: number | null;
+      soil_ec_ms_cm?: number | null;
+      soil_ph?: number | null;
+    }>;
+
+    const latest = Array.isArray(prevRows) ? prevRows[0] : undefined;
+    if (!latest?.timestamp) {
+      return { previous: null, hasNewer };
+    }
+
+    const ms = Date.parse(latest.timestamp);
+    if (!Number.isFinite(ms)) {
+      return { previous: null, hasNewer };
+    }
+
+    return {
+      previous: {
+        timestamp: Math.floor(ms / 1000),
+        fault_flags: Number.isFinite(latest.fault_flags) ? Number(latest.fault_flags) : 0,
+        soil: {
+          air_temp_c: latest.air_temp_c ?? null,
+          air_humidity_pct: latest.air_humidity_pct ?? null,
+          soil_temp_c: latest.soil_temp_c ?? null,
+          soil_moisture_pct: latest.soil_moisture_pct ?? null,
+          soil_ec_ms_cm: latest.soil_ec_ms_cm ?? null,
+          soil_ph: latest.soil_ph ?? null,
+        },
+      },
+      hasNewer,
+    };
   }
 
   public async insertAuditLog(row: IngestionAuditLogRow): Promise<void> {

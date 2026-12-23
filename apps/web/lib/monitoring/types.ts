@@ -194,7 +194,7 @@ export interface ObservatoryAlert {
    * Same pattern as ObservatoryMetric.labelKey, and for the same reason: the
    * view model is built once on the server and must not bake in a language.
    */
-  titleKey?: "highSalinity" | "sensorFault" | "lowBattery" | "offline";
+  titleKey?: "highSalinity" | "sensorFault" | "sensorRecovered" | "lowBattery" | "offline";
   message: string;
   timestamp: string;
   provenance: DataProvenance;

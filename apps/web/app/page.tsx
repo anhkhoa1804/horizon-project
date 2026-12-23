@@ -1,6 +1,5 @@
 import { CONTACT_CHANNELS } from "@/lib/contactChannels";
 import { KeywordTitle } from "@/components/ui/keyword-title";
-import Image from "next/image";
 import Link from "next/link";
 import {
   ArrowRight,
@@ -203,67 +202,6 @@ function Prose({ children }: { children: React.ReactNode }) {
  */
 
 // ---------------------------------------------------------------------------
-// What the system observes
-// ---------------------------------------------------------------------------
-
-/**
- * Sensor models come from docs/SENSOR_CAPABILITY_MATRIX.md, which traces each
- * metric from physical sensor → firmware → wire contract → DB column →
- * repository → UI.
- *
- * Home renders only the part numbers, as a compact three-column index. The
- * `role` and `note` text — including the implemented Station 01 EC path — is the substance of
- * /posts/phan-cung-cua-mot-tram-do, and is kept here so the two cannot
- * describe different hardware.
- */
-const HARDWARE_GROUPS = [
-  {
-    domain: "Nước",
-    station: "STATION_01",
-    image: "/assets/hardware/sensor-ultrasonic.jpg",
-    imageAlt: "Cảm biến siêu âm A02YYUW của trạm nước",
-    parts: [
-      { part: "A02YYUW", role: "Cảm biến siêu âm đo khoảng cách tới mặt nước, từ đó suy ra mực nước.", note: null },
-      {
-        part: "ES-EC-WT-01",
-        role: "Đầu dò độ dẫn điện và nhiệt độ nước; firmware ghi EC, TDS và độ mặn thành các trường riêng.",
-        note: null,
-      },
-    ],
-  },
-  {
-    domain: "Đất và không khí",
-    station: "STATION_02",
-    image: "/assets/hardware/sensor-soil-ec.jpg",
-    imageAlt: "Đầu dò đo độ ẩm, EC và nhiệt độ đất",
-    parts: [
-      { part: "ES-SM-THEC-01", role: "Đầu dò cắm trong đất, đo cùng lúc độ ẩm, độ dẫn điện và nhiệt độ của đất.", note: null },
-      { part: "ES-PH-SOIL-01", role: "Đầu dò đo độ pH của đất.", note: null },
-      { part: "SHT30", role: "Cảm biến nhiệt độ và độ ẩm không khí ngay tại vườn.", note: null },
-    ],
-  },
-  {
-    domain: "Truyền dữ liệu",
-    station: "STATION_03",
-    image: "/assets/hardware/board-gateway.jpg",
-    imageAlt: "Bo mạch gateway với ESP32-S3, module LoRa và module 4G",
-    parts: [
-      {
-        part: "SX1278 (LoRa)",
-        role: "Đường truyền tầm xa, điện năng thấp giữa hai trạm đo và gateway — không cần phủ sóng di động tại chỗ đặt trạm.",
-        note: null,
-      },
-      {
-        part: "Mô-đun di động",
-        role: "Gateway là điểm duy nhất cần kết nối internet; nó gom dữ liệu, ký xác thực rồi gửi về hệ thống.",
-        note: null,
-      },
-      { part: "ESP32", role: "Vi điều khiển chạy trên cả ba thiết bị, đọc cảm biến và quản lý chu kỳ gửi dữ liệu.", note: null },
-    ],
-  },
-] as const;
-
-// ---------------------------------------------------------------------------
 // How a reading becomes information
 // ---------------------------------------------------------------------------
 
@@ -292,35 +230,6 @@ async function WorkflowChapter() {
         </li>
       ))}
     </ol>
-  );
-}
-
-const APPLICATION_PROFILES = [
-  { index: "01", title: "Vườn cây giá trị cao", image: "/assets/vuon-cay-gia-tri-cao.webp", alt: "Vườn cây giá trị cao tại vùng canh tác", flow: ["Đất", "Nước", "Thời tiết", "Tưới"], current: "Độ ẩm, EC, pH, nhiệt độ đất; nước và mực nước.", next: "FC / PWP / MAD, ET0, Kc và hiệu chuẩn tại chỗ." },
-  { index: "02", title: "Lúa – Tôm", image: "/assets/lua-tom.jpg", alt: "Mô hình canh tác lúa tôm", flow: ["Nước", "Đất", "Mùa", "Mặn ↔ ngọt"], current: "Quan trắc nước, đất và chuỗi thời gian có thời điểm.", next: "Mô hình mùa, so sánh nguồn nước và phân vùng." },
-  { index: "03", title: "Lúa AWD + MRV", image: "/assets/awd.webp", alt: "Ruộng lúa cho thực hành AWD và MRV", flow: ["Mực nước", "Thời gian", "Khô / ướt"], current: "Mực nước siêu âm và lịch sử telemetry.", next: "Hình học ống đo, phương pháp AWD và quy trình thẩm tra." },
-] as const;
-
-async function ApplicationProfilesChapter() {
-  const { locale } = await getI18n();
-  return (
-    <div className="atlas-use-cases h-media">
-      {APPLICATION_PROFILES.map((profile) => (
-        <article key={profile.index} className="atlas-use-case">
-          <div className="atlas-use-case__image">
-            <Image src={profile.image} alt={tx(locale, profile.alt)} fill sizes="(min-width:1024px) 31vw, 100vw" className="object-cover" />
-          </div>
-          <div className="atlas-use-case__body">
-            <h3>{tx(locale, profile.title)}</h3>
-            <div className="atlas-use-case__flow">
-            {profile.flow.map((item, flowIndex) => <span key={item} className="contents"><span>{tx(locale, item)}</span>{flowIndex < profile.flow.length - 1 ? <ArrowRight className="h-3 w-3 text-accent" aria-hidden /> : null}</span>)}
-            </div>
-            <p><span>{tx(locale, "Hiện tại · ")}</span>{tx(locale, profile.current)}</p>
-            <p><span>{tx(locale, "Tiếp theo · ")}</span>{tx(locale, profile.next)}</p>
-          </div>
-        </article>
-      ))}
-    </div>
   );
 }
 
@@ -376,58 +285,18 @@ export default async function HomePage() {
           <Reveal as="section" className="atlas-documentary">
             <ChapterHeading number="02" title="Đến Cồn Hô." lead="Chuyến đi đầu tiên: tìm hiểu nơi đây vận hành ra sao, người dân sinh sống và canh tác thế nào, và vị trí nào phù hợp để đặt trạm." />
             <div className="atlas-film h-media">
-              <AutoPlayVideo {...FIELD_STORY_VIDEO} captionId={`film-${FIELD_STORY_VIDEO.id}`} />
+              <AutoPlayVideo {...FIELD_STORY_VIDEO} posterSrc="/assets/landscape/con-ho-aerial.jpg" captionId={`film-${FIELD_STORY_VIDEO.id}`} />
             </div>
-          </Reveal>
-          <Reveal stagger as="section" id="field-system" className="atlas-system scroll-mt-28">
-            <ChapterHeading number="03" title="Ba điểm đo. Một mạng lưới." lead="Hai trạm đo môi trường và một gateway tạo thành lần triển khai đầu tiên ở Cồn Hô. Mỗi điểm trả lời một câu hỏi khác nhau; số liệu trực tiếp nằm ở trang Quan trắc." />
-            <div className="atlas-node-grid h-media">
-              {HARDWARE_GROUPS.map((group, index) => <article key={group.station} className={`atlas-node atlas-node--${group.station.toLowerCase()}`}><div className="atlas-node__image"><Image src={group.image} alt={tx(locale, group.imageAlt)} fill sizes="(min-width:900px) 40vw,100vw" className="object-cover" /></div><div className="atlas-node__text"><h3>{locale === "vi" ? group.domain : group.station === "STATION_01" ? "Water" : group.station === "STATION_02" ? "Soil & air" : "Data transmission"}</h3><span>{tx(locale, group.station === "STATION_01" ? "Nước ngoài vườn đang thay đổi thế nào?" : group.station === "STATION_02" ? "Vùng rễ đang giữ nước và thay đổi ra sao?" : "Dữ liệu có đi được từ cồn về hệ thống không?")}</span></div></article>)}</div>
           </Reveal>
           <Reveal className="h-text">
             <StoryQuote variant={1} text={tx(locale, "Người trẻ không chỉ nói về công nghệ cho môi trường, mà bắt tay xây dựng và kiểm chứng một giải pháp.")} />
           </Reveal>
 
-          <Reveal as="section" aria-labelledby="chapter-04">
-            <div className="atlas-introduction">
-              <ChapterHeading number="04" title="Bản đồ Cồn Hô." />
-            </div>
-            <div className="full-bleed mt-8">
-              <div className="h-spatial">
-                <figure className="space-y-4" aria-label={tx(locale, "Minh họa ba điểm quan trắc tại Cồn Hô")}>
-                  {/* THE BRANDED NETWORK ILLUSTRATION.
-                      Replaces con-ho-station-map.png, which had "TRẠM 1 / TRẠM 2
-                      / TRẠM 3" baked into its pixels — obsolete station-number
-                      semantics that contradicted the role model everywhere else
-                      in the product, and unfixable in code because it was raster
-                      text. This is the owner's own HORIZON/FrogsLeap illustration
-                      and labels the three nodes correctly: Nước, Đất, Gateway.
-
-                      No border. A bordered full-bleed image draws a hard rule the
-                      width of the viewport, which is one of the "horizontal line"
-                      reports; the illustration has its own soft edges and needs
-                      no frame. */}
-                  {/* eslint-disable-next-line @next/next/no-img-element -- local static asset with known aspect ratio; next/image has previously failed to resolve in this project (see wordmark.tsx) */}
-                  <img
-                    src="/assets/map/con-ho-network-illustration.png"
-                    alt={tx(locale, "Minh họa Cồn Hô với ba điểm quan trắc: Nước (quan trắc nước), Đất (quan trắc đất) và Gateway (truyền dữ liệu)")}
-                    width={2000}
-                    height={1414}
-                    loading="lazy"
-                    className="w-full"
-                  />
-                  <figcaption className="text-sm text-muted">{tx(locale, "Minh họa dự án: ba điểm đo, không phải bản đồ vận hành. Bản đồ và trạng thái trạm nằm tại Quan trắc.")}</figcaption>
-                </figure>
-              </div>
-            </div>
-          </Reveal>
-
-          {/* 05 — The data path is a distinct story beat; the hardware roles
-              above stay visual while this chapter explains the hand-off. */}
+          {/* 03 — The data path from probes at Cồn Hô to the Observatory. */}
           <div className="full-bleed mt-10">
             <Reveal stagger as="section" className="atlas-data-section">
               <ChapterHeading
-                number="05" title="Từ vườn tới màn hình."
+                number="03" title="Từ vườn tới màn hình."
                 lead="Bảy chặng, từ đầu dò đặt tại Cồn Hô tới trang Quan trắc. Mỗi chặng giữ lại dấu vết cần thiết để đọc lại dữ liệu. Đây là mô hình thí điểm cộng đồng: số liệu mang tính tham khảo, không thay thế quan trắc chính thức."
               />
               <div className="mt-10 atlas-data-diagram">
@@ -436,33 +305,20 @@ export default async function HomePage() {
             </Reveal>
           </div>
 
-                    <Reveal as="section" className="atlas-documentary">
+          <Reveal as="section" className="atlas-documentary">
             <ChapterHeading
-              number="06" title="Nhìn lại hành trình."
+              number="04" title="Nhìn lại hành trình."
               lead="Từ những ngày đầu khảo sát đến buổi chào tạm biệt Cồn Hô: hai trạm cảm biến, một gateway và những người dân, những bạn trẻ đã cùng lắp đặt."
             />
             <div className="atlas-film h-media">
-              <AutoPlayVideo {...PROJECT_START_VIDEO} captionId={`film-${PROJECT_START_VIDEO.id}`} />
+              <AutoPlayVideo {...PROJECT_START_VIDEO} posterSrc="/assets/field-report/shore-install.jpg" captionId={`film-${PROJECT_START_VIDEO.id}`} />
             </div>
           </Reveal>
 
-          {/* 06 — Reusable application profiles */}
-          <Reveal stagger as="section">
-            <ChapterHeading
-              number="07" title="Ba hướng canh tác."
-              lead="Mỗi hướng cho thấy dữ liệu đang có, và những phép đo còn thiếu trước khi có thể ra quyết định tốt hơn."
-            />
-            <ApplicationProfilesChapter />
-          </Reveal>
-
-          <Reveal className="h-text">
-            <StoryQuote variant={2} text={tx(locale, "Một hệ thống còn được để ý để tiếp tục vận hành mới là một cam kết.")} />
-          </Reveal>
-
-          {/* 08 — Field notes and learning */}
+          {/* 05 — Field notes and learning */}
           <Reveal stagger as="section" id="ghi-chep" className="scroll-mt-28">
             <ChapterHeading
-              number="08" title="Nhật ký dự án."
+              number="05" title="Nhật ký dự án."
               lead="Hiệu chuẩn, nghiên cứu ngưỡng, ghi chép hiện trường và các giả định dự án đang kiểm chứng."
             />
             <div className="h-text mt-10">
@@ -470,10 +326,10 @@ export default async function HomePage() {
             </div>
           </Reveal>
 
-          {/* 09 — Visual material and people */}
+          {/* 06 — Visual material and people */}
           <Reveal as="section">
             <ChapterHeading
-              number="09" title="Hình ảnh dự án."
+              number="06" title="Hình ảnh dự án."
               lead="Cù lao, dòng sông, con người và phần cứng của mạng lưới đặt trên đó."
             />
             <div className="h-media mt-10">
@@ -484,7 +340,7 @@ export default async function HomePage() {
             <StoryQuote variant={3} text={tx(locale, "Ý nghĩa của một chân trời không nằm ở việc ta chạm tới nó, mà ở con đường ta đi.")} />
           </Reveal>
 
-          {/* 10 — Report and contact.
+          {/* 07 — Report and contact.
               CONTACT AND REPORT ARE DIFFERENT THINGS. A report is an
               environmental observation that becomes a durable row in
               Supabase; a contact is a person wanting to reach the project.
@@ -493,7 +349,7 @@ export default async function HomePage() {
               mailto/tel/https, nothing posted through this site — since no
               server-side email provider exists to back a submission form. */}
           <Reveal stagger as="section" id="lien-he" className="scroll-mt-28">
-            <ChapterHeading number="10" title="Cùng đọc Cồn Hô." lead="Theo dõi quan trắc, gửi ghi nhận hiện trường, hoặc liên hệ với nhóm dự án." />
+            <ChapterHeading number="07" title="Cùng đọc Cồn Hô." lead="Theo dõi quan trắc, gửi ghi nhận hiện trường, hoặc liên hệ với nhóm dự án." />
             <div className="h-media mt-10">
               <div className="contact-box">
                 <div className="contact-box__art">

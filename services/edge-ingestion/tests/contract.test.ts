@@ -828,4 +828,236 @@ describe("signed v1 water payload validation", () => {
     assert.equal(response.ok, true, "one working sensor is enough for soil");
     assert.equal(db.getSnapshot().soilReadings.length, 1);
   });
+
+  it("emits SENSOR_FAULT events when ES-SM-THEC-01 or SHT30 stops reporting", async () => {
+    const db = new MockDb({}, otaCatalog, ["STATION_02"]);
+    const payload: TelemetryPayloadV1 = {
+      contract_version: "v1",
+      reading_kind: "soil",
+      device_id: "STATION_02",
+      message_id: "soil-fault-detect-001",
+      timestamp: NOW,
+      fault_flags: 1 | 2 | 4 | 8 | 16 | 32 | 64,
+      soil: {
+        air_temp_c: null,
+        air_humidity_pct: null,
+        soil_temp_c: null,
+        soil_moisture_pct: null,
+        soil_ec_ms_cm: null,
+        soil_ph: 6.4,
+      },
+      firmware_version: "simple-qos1-wire",
+    };
+
+    const response = await ingestTelemetry(
+      { headers: { "x-gateway-token": "gateway-token-01", "x-contract-version": "v1" }, payload },
+      db,
+      config,
+      NOW,
+    );
+
+    assert.equal(response.ok, true);
+    const events = db.getSnapshot().environmentalEvents.filter((e) => e.event_type === "SENSOR_FAULT");
+    assert.equal(events.length, 1, "must emit one consolidated SENSOR_FAULT event per reading");
+    const fault = events[0];
+    assert.equal(fault.severity, "critical");
+    assert.deepEqual(fault.details?.sensors, [
+      { sensor: "ES-SM-THEC-01", missing_fields: ["soil_temp_c", "soil_moisture_pct", "soil_ec_ms_cm"] },
+      { sensor: "SHT30", missing_fields: ["air_temp_c", "air_humidity_pct"] },
+    ]);
+
+    // Repeating the same fault state within the 6h cooldown must not flood environmental_events.
+    const repeat = await ingestTelemetry(
+      {
+        headers: { "x-gateway-token": "gateway-token-01", "x-contract-version": "v1" },
+        payload: { ...payload, message_id: "soil-fault-detect-002", timestamp: NOW + 120 },
+      },
+      db,
+      config,
+      NOW + 120,
+    );
+    assert.equal(repeat.ok, true);
+    assert.equal(
+      db.getSnapshot().environmentalEvents.filter((e) => e.event_type === "SENSOR_FAULT").length,
+      1,
+      "same fault_flags inside cooldown must be suppressed",
+    );
+
+    // A changed fault_flags (e.g. pH also drops) emits immediately.
+    const changed = await ingestTelemetry(
+      {
+        headers: { "x-gateway-token": "gateway-token-01", "x-contract-version": "v1" },
+        payload: {
+          ...payload,
+          message_id: "soil-fault-detect-003",
+          timestamp: NOW + 240,
+          fault_flags: 255,
+          battery_voltage: 12.8,
+          soil: { ...payload.soil!, soil_ph: null },
+        },
+      },
+      db,
+      config,
+      NOW + 240,
+    );
+    assert.equal(changed.ok, true);
+    assert.equal(
+      db.getSnapshot().environmentalEvents.filter((e) => e.event_type === "SENSOR_FAULT").length,
+      2,
+      "changed fault_flags must emit immediately",
+    );
+  });
+
+  it("handles full soil sensor state transitions without 6h suppression", async () => {
+    const db = new MockDb({}, otaCatalog, ["STATION_02"]);
+    const headers = { "x-gateway-token": "gateway-token-01", "x-contract-version": "v1" };
+    const healthySoil = {
+      air_temp_c: 29.1,
+      air_humidity_pct: 78.2,
+      soil_temp_c: 28.0,
+      soil_moisture_pct: 55.4,
+      soil_ec_ms_cm: 1.2,
+      soil_ph: 6.4,
+    };
+    const thecFaultFlags = 4 | 8 | 16;
+    const thecFaultSoil = {
+      ...healthySoil,
+      soil_temp_c: null,
+      soil_moisture_pct: null,
+      soil_ec_ms_cm: null,
+    };
+    const shtAndThecFaultFlags = 1 | 2 | 4 | 8 | 16;
+    const shtAndThecFaultSoil = {
+      ...thecFaultSoil,
+      air_temp_c: null,
+      air_humidity_pct: null,
+    };
+    const send = (id: string, ts: number, fault_flags: number, soil: NonNullable<TelemetryPayloadV1["soil"]>) =>
+      ingestTelemetry(
+        {
+          headers,
+          payload: {
+            contract_version: "v1",
+            reading_kind: "soil",
+            device_id: "STATION_02",
+            message_id: id,
+            timestamp: ts,
+            fault_flags,
+            soil,
+            firmware_version: "simple-qos1-wire",
+          },
+        },
+        db,
+        config,
+        ts,
+      );
+
+    // 1. Healthy baseline
+    assert.equal((await send("tr-1", NOW, 0, healthySoil)).ok, true);
+    assert.equal(db.getSnapshot().environmentalEvents.length, 0);
+
+    // 2. Healthy -> Fault A (THEC) emits SENSOR_FAULT
+    assert.equal((await send("tr-2", NOW + 60, thecFaultFlags, thecFaultSoil)).ok, true);
+    assert.equal(db.getSnapshot().environmentalEvents.filter((e) => e.event_type === "SENSOR_FAULT").length, 1);
+
+    // 3. Repeated identical Fault A does not spam events
+    assert.equal((await send("tr-3", NOW + 120, thecFaultFlags, thecFaultSoil)).ok, true);
+    assert.equal(db.getSnapshot().environmentalEvents.filter((e) => e.event_type === "SENSOR_FAULT").length, 1);
+
+    // 4. Duplicate packet does not emit duplicate transitions
+    assert.equal((await send("tr-3", NOW + 120, thecFaultFlags, thecFaultSoil)).ok, true);
+    assert.equal(db.getSnapshot().environmentalEvents.filter((e) => e.event_type === "SENSOR_FAULT").length, 1);
+
+    // 5. Fault A -> Fault A + B (SHT30 also faults) emits updated SENSOR_FAULT
+    assert.equal((await send("tr-4", NOW + 180, shtAndThecFaultFlags, shtAndThecFaultSoil)).ok, true);
+    assert.equal(db.getSnapshot().environmentalEvents.filter((e) => e.event_type === "SENSOR_FAULT").length, 2);
+
+    // 6. Partial recovery (SHT30 recovers, THEC still faulty) emits SENSOR_RECOVERED with remaining_faults
+    assert.equal((await send("tr-5", NOW + 240, thecFaultFlags, thecFaultSoil)).ok, true);
+    const partialRecover = db.getSnapshot().environmentalEvents.filter((e) => e.event_type === "SENSOR_RECOVERED");
+    assert.equal(partialRecover.length, 1);
+    assert.equal(partialRecover[0].severity, "info");
+    assert.equal(partialRecover[0].details?.transition, "partial_recovery");
+    assert.equal((partialRecover[0].details?.remaining_faults as unknown[]).length, 1);
+
+    // 7. Full recovery (THEC recovers) emits SENSOR_RECOVERED with transition=recovered
+    assert.equal((await send("tr-6", NOW + 300, 0, healthySoil)).ok, true);
+    const allRecover = db.getSnapshot().environmentalEvents.filter((e) => e.event_type === "SENSOR_RECOVERED");
+    assert.equal(allRecover.length, 2);
+    assert.equal(allRecover[1].details?.transition, "recovered");
+    assert.deepEqual(allRecover[1].details?.remaining_faults, []);
+
+    // 8. Healthy -> SAME Fault A again within 6 hours MUST emit a new SENSOR_FAULT
+    assert.equal((await send("tr-7", NOW + 360, thecFaultFlags, thecFaultSoil)).ok, true);
+    assert.equal(db.getSnapshot().environmentalEvents.filter((e) => e.event_type === "SENSOR_FAULT").length, 3);
+
+    // 9. Out-of-order historical healthy packet (timestamp earlier than tr-7) must NOT reverse state
+    assert.equal((await send("tr-ooo", NOW + 320, 0, healthySoil)).ok, true);
+    assert.equal(db.getSnapshot().environmentalEvents.filter((e) => e.event_type === "SENSOR_RECOVERED").length, 2);
+    assert.equal(db.getSnapshot().environmentalEvents.filter((e) => e.event_type === "SENSOR_FAULT").length, 3);
+  });
+
+  it("ignores legacy CHECK constraint rejection for SENSOR_RECOVERED before migration 037", async () => {
+    const db = new MockDb({}, otaCatalog, ["STATION_02"]);
+    const originalInsertEvent = db.insertEvent.bind(db);
+    db.insertEvent = async (row) => {
+      if (row.event_type === "SENSOR_RECOVERED") {
+        throw new Error('new row for relation "environmental_events" violates check constraint "environmental_events_event_type_check" (23514)');
+      }
+      return originalInsertEvent(row);
+    };
+    const headers = { "x-gateway-token": "gateway-token-01", "x-contract-version": "v1" };
+    const healthySoil = {
+      air_temp_c: 29.0,
+      air_humidity_pct: 75.0,
+      soil_temp_c: 28.0,
+      soil_moisture_pct: 52.0,
+      soil_ec_ms_cm: 1.1,
+      soil_ph: 6.3,
+    };
+    const faultSoil = { ...healthySoil, soil_ph: null };
+
+    assert.equal(
+      (await ingestTelemetry(
+        {
+          headers,
+          payload: {
+            contract_version: "v1",
+            reading_kind: "soil",
+            device_id: "STATION_02",
+            message_id: "legacy-1",
+            timestamp: NOW,
+            fault_flags: 128,
+            soil: faultSoil,
+            firmware_version: "simple-qos1-wire",
+          },
+        },
+        db,
+        config,
+        NOW,
+      )).ok,
+      true,
+    );
+
+    const recovered = await ingestTelemetry(
+      {
+        headers,
+        payload: {
+          contract_version: "v1",
+          reading_kind: "soil",
+          device_id: "STATION_02",
+          message_id: "legacy-2",
+          timestamp: NOW + 60,
+          fault_flags: 0,
+          soil: healthySoil,
+          firmware_version: "simple-qos1-wire",
+        },
+      },
+      db,
+      config,
+      NOW + 60,
+    );
+    assert.equal(recovered.ok, true);
+    assert.equal(db.getSnapshot().soilReadings.length, 2);
+  });
 });

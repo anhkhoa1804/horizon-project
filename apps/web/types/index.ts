@@ -1,6 +1,6 @@
 export type StationStatus = "active" | "inactive" | "maintenance";
 export type AlertSeverity = "info" | "warning" | "critical";
-export type EventType = "HIGH_SALINITY" | "SENSOR_FAULT" | "LOW_BATTERY" | "OFFLINE";
+export type EventType = "HIGH_SALINITY" | "SENSOR_FAULT" | "SENSOR_RECOVERED" | "LOW_BATTERY" | "OFFLINE";
 export type SensorStatus = "ok" | "warn" | "fault" | "unknown";
 
 export interface Station {

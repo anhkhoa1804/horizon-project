@@ -1,27 +1,29 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
+import { Play } from "lucide-react";
 import { useDict } from "@/lib/i18n/client";
 
 interface AutoPlayVideoProps {
   id: string;
   title: string;
   captionId: string;
+  /** Optional local static poster under /public so the frame never relies on i.ytimg.com. */
+  posterSrc?: string;
 }
 
 /**
  * The film plays by itself, muted, once most of the frame is on screen (70%), so it is never started
- * by a frame that is merely approaching. Before that the reader sees the film's own large thumbnail -
- * no extra play icon on top. The thumbnail is still a real button, so keyboard users and readers with
- * reduced motion (for whom nothing starts on scroll) can start it themselves. A plain YouTube link
+ * by a frame that is merely approaching. Before that the reader sees either the supplied local
+ * documentary poster or YouTube's thumbnail with a restrained play affordance. A plain YouTube link
  * under the frame is the fallback when the embed is blocked.
  */
-export function AutoPlayVideo({ id, title, captionId }: AutoPlayVideoProps) {
+export function AutoPlayVideo({ id, title, captionId, posterSrc }: AutoPlayVideoProps) {
   const dict = useDict();
   const frameRef = useRef<HTMLDivElement | null>(null);
   const [playing, setPlaying] = useState(false);
   const [byClick, setByClick] = useState(false);
-  const [poster, setPoster] = useState<"max" | "hq" | "none">("max");
+  const [poster, setPoster] = useState<"local" | "max" | "hq" | "none">(posterSrc ? "local" : "max");
 
   useEffect(() => {
     const frame = frameRef.current;
@@ -64,8 +66,21 @@ export function AutoPlayVideo({ id, title, captionId }: AutoPlayVideoProps) {
             className="film-poster group absolute inset-0 h-full w-full focus-visible:outline focus-visible:outline-2 focus-visible:-outline-offset-4 focus-visible:outline-accent"
             aria-label={`${dict.video.play}: ${title}`}
           >
-            {poster === "none" ? null : (
-              // eslint-disable-next-line @next/next/no-img-element -- YouTube's own thumbnail is the lightest honest poster.
+            {poster === "none" ? (
+              <span className="flex h-full w-full items-center justify-center bg-canvas-subtle text-sm font-medium text-foreground-muted">
+                {dict.video.play}
+              </span>
+            ) : poster === "local" && posterSrc ? (
+              // eslint-disable-next-line @next/next/no-img-element -- local static documentary asset
+              <img
+                src={posterSrc}
+                alt=""
+                loading="lazy"
+                onError={() => setPoster("max")}
+                className="h-full w-full object-cover"
+              />
+            ) : (
+              // eslint-disable-next-line @next/next/no-img-element -- YouTube's own thumbnail fallback
               <img
                 src={`https://i.ytimg.com/vi/${id}/${poster === "max" ? "maxresdefault" : "hqdefault"}.jpg`}
                 alt=""
@@ -79,6 +94,14 @@ export function AutoPlayVideo({ id, title, captionId }: AutoPlayVideoProps) {
                 className="h-full w-full object-cover"
               />
             )}
+            <span
+              aria-hidden
+              className="pointer-events-none absolute inset-0 flex items-center justify-center bg-black/15 transition-colors duration-200 group-hover:bg-black/25"
+            >
+              <span className="flex h-14 w-14 items-center justify-center rounded-full bg-black/65 text-white transition-transform duration-200 group-hover:scale-105">
+                <Play className="h-6 w-6 translate-x-0.5 fill-current" />
+              </span>
+            </span>
           </button>
         )}
       </div>

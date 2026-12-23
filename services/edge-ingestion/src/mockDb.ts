@@ -1,4 +1,4 @@
-import type { DbPort } from "./dbPort.js";
+import type { DbPort, SoilStateContext } from "./dbPort.js";
 import type { EnvironmentalEventRow, EnvironmentalReadingRow, IngestionAuditLogRow, OtaInfo, SoilReadingRow, StationHealthRow } from "./types.js";
 
 export class MockDb implements DbPort {
@@ -55,6 +55,47 @@ export class MockDb implements DbPort {
 
     this.eventKeys.add(key);
     this.environmentalEvents.push(row);
+  }
+
+  public async getLatestEvent(
+    stationId: string,
+    eventType: EnvironmentalEventRow["event_type"],
+  ): Promise<{ timestamp: number; details?: Record<string, unknown> } | null> {
+    const matching = this.environmentalEvents
+      .filter((event) => event.station_id === stationId && event.event_type === eventType)
+      .sort((a, b) => b.timestamp - a.timestamp);
+    const latest = matching[0];
+    return latest ? { timestamp: latest.timestamp, details: latest.details } : null;
+  }
+
+  public async getSoilStateContext(stationId: string, readingTimestamp: number): Promise<SoilStateContext> {
+    const stationRows = this.soilReadings.filter((row) => row.station_id === stationId);
+    const hasNewer = stationRows.some((row) => row.timestamp > readingTimestamp);
+    const earlier = stationRows
+      .filter((row) => row.timestamp < readingTimestamp)
+      .sort((a, b) => b.timestamp - a.timestamp);
+    const latest = earlier[0];
+    if (!latest) {
+      return { previous: null, hasNewer };
+    }
+    return {
+      previous: {
+        timestamp: latest.timestamp,
+        fault_flags: latest.fault_flags,
+        soil: {
+          air_temp_c: latest.air_temp_c,
+          air_humidity_pct: latest.air_humidity_pct,
+          soil_temp_c: latest.soil_temp_c,
+          soil_moisture_pct: latest.soil_moisture_pct,
+          soil_ec_ms_cm: latest.soil_ec_ms_cm,
+          soil_ec_us_cm: latest.soil_ec_us_cm,
+          soil_salinity: latest.soil_salinity,
+          soil_tds: latest.soil_tds,
+          soil_ph: latest.soil_ph,
+        },
+      },
+      hasNewer,
+    };
   }
 
   public async insertAuditLog(row: IngestionAuditLogRow): Promise<void> {

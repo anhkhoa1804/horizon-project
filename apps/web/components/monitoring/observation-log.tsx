@@ -7,6 +7,7 @@ import { Area, AreaChart, CartesianGrid, ResponsiveContainer, Tooltip, XAxis, YA
 import { useDict } from "@/lib/i18n/client";
 import { fmt } from "@/lib/i18n";
 import { cn } from "@/lib/utils";
+import { prepareChartData } from "@/lib/monitoring/chartSeries";
 import { LiveSignalIndicator } from "./live-signal-indicator";
 import type { ObservationSeries, TrendMetric, TrendRange } from "@/lib/monitoring/types";
 
@@ -157,14 +158,15 @@ export function ObservationLog({ series, preferredMetric = "salinity" }: { serie
     [dict],
   );
 
-  const { data, domain } = useMemo(() => {
-    const rows = active.points
-      .map((p) => ({ label: p.label, value: p[shown] }))
-      .filter((r): r is { label: string; value: number } => r.value !== null && Number.isFinite(r.value));
-    return { data: rows, domain: computeDomain(rows.map((r) => r.value), shown) };
-  }, [active, shown]);
+  const { data, domain, hasData } = useMemo(() => {
+    const prepared = prepareChartData(active.points, shown, { range });
+    return {
+      data: prepared.data,
+      domain: computeDomain(prepared.numericValues, shown),
+      hasData: prepared.numericValues.length > 0,
+    };
+  }, [active, shown, range]);
 
-  const hasData = data.length > 0;
   const ticks = domain ? Array.from({ length: 5 }, (_, i) =>
     Number((domain[0] + (domain[1] - domain[0]) * i / 4).toPrecision(12))) : undefined;
 
@@ -282,6 +284,7 @@ export function ObservationLog({ series, preferredMetric = "salinity" }: { serie
                   strokeWidth={2}
                   fill="url(#obsFill)"
                   dot={false}
+                  connectNulls={false}
                   isAnimationActive={false}
                 />
               </AreaChart>

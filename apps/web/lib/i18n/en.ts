@@ -136,6 +136,7 @@ export const en: Dictionary = {
     normal: "Normal",
     highSalinity: "Salinity alert",
     sensorFault: "Sensor fault",
+    sensorRecovered: "Sensor recovered",
     lowBattery: "Low battery",
     offline: "Weak signal",
     noDetail: "No further detail",

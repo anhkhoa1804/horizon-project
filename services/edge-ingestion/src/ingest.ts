@@ -1,6 +1,6 @@
 import { timingSafeEqualHex } from "./canonical.js";
 import type { DbPort } from "./dbPort.js";
-import type { IngestRequest, IngestResponse, IngestionAuditLogRow, EnvironmentalEventRow, TelemetryPayloadV1 } from "./types.js";
+import type { IngestRequest, IngestResponse, IngestionAuditLogRow, EnvironmentalEventRow, SoilMeasurements, TelemetryPayloadV1 } from "./types.js";
 
 export interface IngestConfig {
   allowedContractVersion: string;
@@ -109,6 +109,55 @@ function auditRow(payload: TelemetryPayloadV1, status: IngestionAuditLogRow["sta
   };
 }
 
+interface SoilSensorFault {
+  sensor: string;
+  missing_fields: string[];
+}
+
+function soilSensorFaults(soil: SoilMeasurements, faultFlags: number): SoilSensorFault[] {
+  const flags = Number.isFinite(faultFlags) ? Math.trunc(faultFlags) : 0;
+  const affected: SoilSensorFault[] = [];
+
+  const thecChecks: Array<[string, number | null, number]> = [
+    ["soil_temp_c", soil.soil_temp_c, 4],
+    ["soil_moisture_pct", soil.soil_moisture_pct, 8],
+    ["soil_ec_ms_cm", soil.soil_ec_ms_cm, 16],
+  ];
+  const missingThec = thecChecks
+    .filter(([, value, bit]) => value === null || (flags & bit) !== 0)
+    .map(([name]) => name);
+  if (missingThec.length > 0) {
+    affected.push({ sensor: "ES-SM-THEC-01", missing_fields: missingThec });
+  }
+
+  const sht30Checks: Array<[string, number | null, number]> = [
+    ["air_temp_c", soil.air_temp_c, 1],
+    ["air_humidity_pct", soil.air_humidity_pct, 2],
+  ];
+  const missingSht30 = sht30Checks
+    .filter(([, value, bit]) => value === null || (flags & bit) !== 0)
+    .map(([name]) => name);
+  if (missingSht30.length > 0) {
+    affected.push({ sensor: "SHT30", missing_fields: missingSht30 });
+  }
+
+  if (soil.soil_ph === null || (flags & 128) !== 0) {
+    affected.push({ sensor: "ES-PH-SOIL-01", missing_fields: ["soil_ph"] });
+  }
+
+  return affected;
+}
+
+function faultSignature(fault: SoilSensorFault | undefined): string {
+  if (!fault) return "";
+  return [...fault.missing_fields].sort().join(",");
+}
+
+function isSensorRecoveredConstraintError(error: unknown): boolean {
+  const message = error instanceof Error ? error.message : String(error ?? "");
+  return message.includes("23514") || message.includes("environmental_events_event_type_check");
+}
+
 async function emitAlertEvents(db: DbPort, payload: TelemetryPayloadV1, config: IngestConfig, nowEpochSeconds: number): Promise<void> {
   const lowBatteryVoltage = config.lowBatteryVoltage ?? 3.6;
   const lowSignalStrengthDbm = config.lowSignalStrengthDbm ?? -95;
@@ -129,6 +178,89 @@ async function emitAlertEvents(db: DbPort, payload: TelemetryPayloadV1, config: 
       details: { fault_flags: payload.fault_flags, sensor_status: payload.sensor_status },
       timestamp: nowEpochSeconds,
     });
+  }
+
+  // Soil station per-sensor fault state transitions (bits match simple_telemetry.h):
+  //   SHT30: 1 (air_temp_c), 2 (air_humidity_pct)
+  //   ES-SM-THEC-01: 4 (soil_temp_c), 8 (soil_moisture_pct), 16 (soil_ec_ms_cm)
+  //   ES-PH-SOIL-01: 128 (soil_ph)
+  // Compare against the latest persisted soil_readings row strictly before
+  // payload.timestamp so a Healthy -> Fault -> Healthy -> Same Fault sequence
+  // always emits the new fault, while repeated identical faults do not spam.
+  if (readingKind(payload) === "soil" && payload.soil) {
+    const flags = Number.isFinite(payload.fault_flags) ? Math.trunc(payload.fault_flags) : 0;
+    const currentFaults = soilSensorFaults(payload.soil, flags);
+    const currentBySensor = new Map(currentFaults.map((f) => [f.sensor, f]));
+
+    const stateContext = db.getSoilStateContext
+      ? await db.getSoilStateContext(payload.device_id, payload.timestamp).catch(() => ({ previous: null, hasNewer: false }))
+      : { previous: null, hasNewer: false };
+
+    // Out-of-order historical packets must never emit transitions that reverse current state.
+    if (!stateContext.hasNewer) {
+      const prevFaults = stateContext.previous
+        ? soilSensorFaults(stateContext.previous.soil, stateContext.previous.fault_flags)
+        : [];
+      const prevBySensor = new Map(prevFaults.map((f) => [f.sensor, f]));
+
+      const allSensors = new Set([...currentBySensor.keys(), ...prevBySensor.keys()]);
+      const newlyFaulted: SoilSensorFault[] = [];
+      const recoveredSensors: Array<{ sensor: string; previous_missing_fields: string[] }> = [];
+      const remainingFaults: SoilSensorFault[] = [];
+
+      for (const sensor of allSensors) {
+        const cur = currentBySensor.get(sensor);
+        const prev = prevBySensor.get(sensor);
+        const curSig = faultSignature(cur);
+        const prevSig = faultSignature(prev);
+
+        if (cur && curSig !== prevSig) {
+          newlyFaulted.push(cur);
+        }
+        if (prev && !cur) {
+          recoveredSensors.push({ sensor, previous_missing_fields: prev.missing_fields });
+        }
+        if (cur) {
+          remainingFaults.push(cur);
+        }
+      }
+
+      if (newlyFaulted.length > 0) {
+        const thecFault = currentBySensor.get("ES-SM-THEC-01");
+        const severity: EnvironmentalEventRow["severity"] =
+          thecFault && thecFault.missing_fields.length === 3 ? "critical" : "warning";
+        events.push({
+          station_id: payload.device_id,
+          event_type: "SENSOR_FAULT",
+          severity,
+          message_id: payload.message_id,
+          details: {
+            transition: stateContext.previous ? "fault_changed_or_entered" : "fault_entered",
+            sensors: currentFaults,
+            newly_faulted: newlyFaulted,
+            recovered_sensors: recoveredSensors,
+            fault_flags: flags,
+          },
+          timestamp: nowEpochSeconds,
+        });
+      }
+
+      if (stateContext.previous && recoveredSensors.length > 0) {
+        events.push({
+          station_id: payload.device_id,
+          event_type: "SENSOR_RECOVERED",
+          severity: "info",
+          message_id: payload.message_id,
+          details: {
+            transition: remainingFaults.length > 0 ? "partial_recovery" : "recovered",
+            recovered_sensors: recoveredSensors,
+            remaining_faults: remainingFaults,
+            fault_flags: flags,
+          },
+          timestamp: nowEpochSeconds,
+        });
+      }
+    }
   }
 
   // Battery/signal are optional (see TelemetryPayloadV1) — only alert on
@@ -156,7 +288,17 @@ async function emitAlertEvents(db: DbPort, payload: TelemetryPayloadV1, config: 
   }
 
   for (const event of events) {
-    await db.insertEvent(event);
+    try {
+      await db.insertEvent(event);
+    } catch (error) {
+      // Allow deployment of this Edge Function before migration 037 is applied:
+      // if the legacy CHECK constraint rejects SENSOR_RECOVERED, keep the reading
+      // and other events intact without turning recovery into a failure.
+      if (event.event_type === "SENSOR_RECOVERED" && isSensorRecoveredConstraintError(error)) {
+        continue;
+      }
+      throw error;
+    }
   }
 }
 

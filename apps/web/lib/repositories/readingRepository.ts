@@ -461,19 +461,23 @@ export class ReadingRepository {
       Date.now() - 24 * 60 * 60 * 1000,
     ).toISOString();
 
-    const { data, error } = await this.supabase
-      .from("environmental_readings")
-      .select(
-        "timestamp, salinity, water_level, water_ec_ms_cm, water_temp_c, fault_flags, ec_probe_status, ultrasonic_status",
-      )
-      .eq("station_id", stationId)
-      .gte("timestamp", since)
-      .order("timestamp", { ascending: true });
+    const buildPageQuery = () =>
+      this.supabase
+        .from("environmental_readings")
+        .select(
+          "timestamp, salinity, water_level, water_ec_ms_cm, water_temp_c, fault_flags, ec_probe_status, ultrasonic_status",
+        )
+        .eq("station_id", stationId)
+        .gte("timestamp", since)
+        .order("timestamp", { ascending: true })
+        .order("id", { ascending: true });
+
+    const { data, error } = await this.fetchAllPages(buildPageQuery);
 
     if (isMissingTableError(error)) return [];
     if (error) throw error;
 
-    return (data ?? []).map((row) => ({
+    return data.map((row) => ({
       timestamp: row.timestamp as string,
 
       salinity: waterMeasurementValue(row, "salinity"),
@@ -489,40 +493,74 @@ export class ReadingRepository {
     }));
   }
 
+  /**
+   * Fetch all PostgREST pages for a time-series query in parallel batches
+   * (each page built via a fresh query factory so Range headers never clash).
+   * Single-page results (< 1000 rows) only issue one request.
+   */
+  private async fetchAllPages<T extends Record<string, unknown>>(
+    buildQuery: () => { range: (from: number, to: number) => PromiseLike<{ data: unknown; error: unknown }> },
+    pageSize = 1000,
+    batchSize = 4,
+  ): Promise<{ data: T[]; error: unknown }> {
+    const first = await buildQuery().range(0, pageSize - 1);
+    if (first.error) {
+      return { data: [], error: first.error };
+    }
+
+    const rows = [...((first.data ?? []) as T[])];
+    if (rows.length < pageSize) {
+      return { data: rows, error: null };
+    }
+
+    let offset = pageSize;
+    while (true) {
+      const batchOffsets = Array.from({ length: batchSize }, (_, i) => offset + i * pageSize);
+      const results = await Promise.all(
+        batchOffsets.map((start) => buildQuery().range(start, start + pageSize - 1)),
+      );
+
+      let reachedEnd = false;
+      for (const res of results) {
+        if (res.error) {
+          return { data: rows, error: res.error };
+        }
+        const pageRows = (res.data ?? []) as T[];
+        rows.push(...pageRows);
+        if (pageRows.length < pageSize) {
+          reachedEnd = true;
+          break;
+        }
+      }
+
+      if (reachedEnd) break;
+      offset += batchSize * pageSize;
+    }
+
+    return { data: rows, error: null };
+  }
+
   async getDailyComparison(
     scope: RepositoryScope,
     days = 7,
   ): Promise<DailyComparisonPoint[]> {
     const since = `${localCalendarKey(days - 1)}T00:00:00+07:00`;
 
-    let query = this.supabase
-      .from("environmental_readings")
-      .select(
-        "timestamp, station_id, salinity, water_level, water_ec_ms_cm, water_temp_c, fault_flags, ec_probe_status, ultrasonic_status",
-      )
-      .gte("timestamp", since)
-      .order("timestamp", { ascending: true });
+    const buildPageQuery = () => {
+      const base = this.supabase
+        .from("environmental_readings")
+        .select(
+          "timestamp, station_id, salinity, water_level, water_ec_ms_cm, water_temp_c, fault_flags, ec_probe_status, ultrasonic_status",
+        )
+        .gte("timestamp", since)
+        .order("timestamp", { ascending: true })
+        .order("id", { ascending: true });
+      return applyStationScope(base, scope) as unknown as {
+        range: (from: number, to: number) => PromiseLike<{ data: unknown; error: unknown }>;
+      };
+    };
 
-    query = applyStationScope(query, scope);
-
-    const { data: firstPage, error } = await query.range(0, 999);
-
-    const data = firstPage ?? [];
-
-    // Fetch every page. Supabase/PostgREST can cap a response at 1,000 rows.
-    if (!error) {
-      for (
-        let offset = 1000;
-        data.length === offset;
-        offset += 1000
-      ) {
-        const page = await query.range(offset, offset + 999);
-
-        if (page.error) throw page.error;
-
-        data.push(...(page.data ?? []));
-      }
-    }
+    const { data, error } = await this.fetchAllPages(buildPageQuery);
 
     if (isMissingTableError(error)) {
       return this.emptyDailyComparison(days);
@@ -677,29 +715,17 @@ export class ReadingRepository {
     }
 
     const since = `${localCalendarKey(days - 1)}T00:00:00+07:00`;
-    const query = this.supabase
-      .from("soil_readings")
-      .select(
-        "timestamp, fault_flags, air_temp_c, air_humidity_pct, soil_temp_c, soil_moisture_pct, soil_ec_ms_cm, soil_ph",
-      )
-      .eq("station_id", stationId)
-      .gte("timestamp", since)
-      .order("timestamp", { ascending: true });
-    const { data: firstPage, error } = await query.range(0, 999);
-    const data = firstPage ?? [];
-    if (!error) {
-      for (
-        let offset = 1000;
-        data.length === offset;
-        offset += 1000
-      ) {
-        const page = await query.range(offset, offset + 999);
-
-        if (page.error) throw page.error;
-
-        data.push(...(page.data ?? []));
-      }
-    }
+    const buildPageQuery = () =>
+      this.supabase
+        .from("soil_readings")
+        .select(
+          "timestamp, fault_flags, air_temp_c, air_humidity_pct, soil_temp_c, soil_moisture_pct, soil_ec_ms_cm, soil_ph",
+        )
+        .eq("station_id", stationId)
+        .gte("timestamp", since)
+        .order("timestamp", { ascending: true })
+        .order("id", { ascending: true });
+    const { data, error } = await this.fetchAllPages(buildPageQuery);
 
     if (isMissingTableError(error)) return this.emptyDailySoil(days);
     if (error) throw error;

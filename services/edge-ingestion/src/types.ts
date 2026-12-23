@@ -166,7 +166,7 @@ export interface SoilReadingRow {
 
 export interface EnvironmentalEventRow {
   station_id: string;
-  event_type: "HIGH_SALINITY" | "SENSOR_FAULT" | "LOW_BATTERY" | "OFFLINE";
+  event_type: "HIGH_SALINITY" | "SENSOR_FAULT" | "SENSOR_RECOVERED" | "LOW_BATTERY" | "OFFLINE";
   severity: "info" | "warning" | "critical";
   message_id?: string;
   details?: Record<string, unknown>;

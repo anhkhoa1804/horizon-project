@@ -85,6 +85,39 @@ function auditRow(payload, status, reason, timestamp) {
     timestamp
   };
 }
+function soilSensorFaults(soil, faultFlags) {
+  const flags = Number.isFinite(faultFlags) ? Math.trunc(faultFlags) : 0;
+  const affected = [];
+  const thecChecks = [
+    ["soil_temp_c", soil.soil_temp_c, 4],
+    ["soil_moisture_pct", soil.soil_moisture_pct, 8],
+    ["soil_ec_ms_cm", soil.soil_ec_ms_cm, 16]
+  ];
+  const missingThec = thecChecks.filter(([, value, bit]) => value === null || (flags & bit) !== 0).map(([name]) => name);
+  if (missingThec.length > 0) {
+    affected.push({ sensor: "ES-SM-THEC-01", missing_fields: missingThec });
+  }
+  const sht30Checks = [
+    ["air_temp_c", soil.air_temp_c, 1],
+    ["air_humidity_pct", soil.air_humidity_pct, 2]
+  ];
+  const missingSht30 = sht30Checks.filter(([, value, bit]) => value === null || (flags & bit) !== 0).map(([name]) => name);
+  if (missingSht30.length > 0) {
+    affected.push({ sensor: "SHT30", missing_fields: missingSht30 });
+  }
+  if (soil.soil_ph === null || (flags & 128) !== 0) {
+    affected.push({ sensor: "ES-PH-SOIL-01", missing_fields: ["soil_ph"] });
+  }
+  return affected;
+}
+function faultSignature(fault) {
+  if (!fault) return "";
+  return [...fault.missing_fields].sort().join(",");
+}
+function isSensorRecoveredConstraintError(error) {
+  const message = error instanceof Error ? error.message : String(error ?? "");
+  return message.includes("23514") || message.includes("environmental_events_event_type_check");
+}
 async function emitAlertEvents(db, payload, config, nowEpochSeconds) {
   const lowBatteryVoltage = config.lowBatteryVoltage ?? 3.6;
   const lowSignalStrengthDbm = config.lowSignalStrengthDbm ?? -95;
@@ -98,6 +131,68 @@ async function emitAlertEvents(db, payload, config, nowEpochSeconds) {
       details: { fault_flags: payload.fault_flags, sensor_status: payload.sensor_status },
       timestamp: nowEpochSeconds
     });
+  }
+  if (readingKind(payload) === "soil" && payload.soil) {
+    const flags = Number.isFinite(payload.fault_flags) ? Math.trunc(payload.fault_flags) : 0;
+    const currentFaults = soilSensorFaults(payload.soil, flags);
+    const currentBySensor = new Map(currentFaults.map((f) => [f.sensor, f]));
+    const stateContext = db.getSoilStateContext ? await db.getSoilStateContext(payload.device_id, payload.timestamp).catch(() => ({ previous: null, hasNewer: false })) : { previous: null, hasNewer: false };
+    if (!stateContext.hasNewer) {
+      const prevFaults = stateContext.previous ? soilSensorFaults(stateContext.previous.soil, stateContext.previous.fault_flags) : [];
+      const prevBySensor = new Map(prevFaults.map((f) => [f.sensor, f]));
+      const allSensors = /* @__PURE__ */ new Set([...currentBySensor.keys(), ...prevBySensor.keys()]);
+      const newlyFaulted = [];
+      const recoveredSensors = [];
+      const remainingFaults = [];
+      for (const sensor of allSensors) {
+        const cur = currentBySensor.get(sensor);
+        const prev = prevBySensor.get(sensor);
+        const curSig = faultSignature(cur);
+        const prevSig = faultSignature(prev);
+        if (cur && curSig !== prevSig) {
+          newlyFaulted.push(cur);
+        }
+        if (prev && !cur) {
+          recoveredSensors.push({ sensor, previous_missing_fields: prev.missing_fields });
+        }
+        if (cur) {
+          remainingFaults.push(cur);
+        }
+      }
+      if (newlyFaulted.length > 0) {
+        const thecFault = currentBySensor.get("ES-SM-THEC-01");
+        const severity = thecFault && thecFault.missing_fields.length === 3 ? "critical" : "warning";
+        events.push({
+          station_id: payload.device_id,
+          event_type: "SENSOR_FAULT",
+          severity,
+          message_id: payload.message_id,
+          details: {
+            transition: stateContext.previous ? "fault_changed_or_entered" : "fault_entered",
+            sensors: currentFaults,
+            newly_faulted: newlyFaulted,
+            recovered_sensors: recoveredSensors,
+            fault_flags: flags
+          },
+          timestamp: nowEpochSeconds
+        });
+      }
+      if (stateContext.previous && recoveredSensors.length > 0) {
+        events.push({
+          station_id: payload.device_id,
+          event_type: "SENSOR_RECOVERED",
+          severity: "info",
+          message_id: payload.message_id,
+          details: {
+            transition: remainingFaults.length > 0 ? "partial_recovery" : "recovered",
+            recovered_sensors: recoveredSensors,
+            remaining_faults: remainingFaults,
+            fault_flags: flags
+          },
+          timestamp: nowEpochSeconds
+        });
+      }
+    }
   }
   if (typeof payload.battery_voltage === "number" && payload.battery_voltage < lowBatteryVoltage) {
     events.push({
@@ -120,7 +215,14 @@ async function emitAlertEvents(db, payload, config, nowEpochSeconds) {
     });
   }
   for (const event of events) {
-    await db.insertEvent(event);
+    try {
+      await db.insertEvent(event);
+    } catch (error) {
+      if (event.event_type === "SENSOR_RECOVERED" && isSensorRecoveredConstraintError(error)) {
+        continue;
+      }
+      throw error;
+    }
   }
 }
 async function ingestTelemetry(request, db, config, nowEpochSeconds = Math.floor(Date.now() / 1e3)) {
@@ -477,6 +579,75 @@ var SupabaseDb = class _SupabaseDb {
     if (!result.ok) {
       throw new Error(result.text || `event insert failed with status ${result.status}`);
     }
+  }
+  async getLatestEvent(stationId, eventType) {
+    const result = await this.request(
+      "environmental_events",
+      "GET",
+      void 0,
+      `?station_id=eq.${encodeURIComponent(stationId)}&event_type=eq.${encodeURIComponent(eventType)}&select=timestamp,details&order=timestamp.desc&limit=1`
+    );
+    if (!result.ok) {
+      return null;
+    }
+    const rows = JSON.parse(result.text);
+    if (!Array.isArray(rows) || rows.length === 0 || !rows[0].timestamp) {
+      return null;
+    }
+    const ms = Date.parse(rows[0].timestamp);
+    if (!Number.isFinite(ms)) {
+      return null;
+    }
+    return {
+      timestamp: Math.floor(ms / 1e3),
+      details: rows[0].details
+    };
+  }
+  async getSoilStateContext(stationId, readingTimestamp) {
+    const iso = new Date(readingTimestamp * 1e3).toISOString();
+    const [prevRes, newerRes] = await Promise.all([
+      this.request(
+        "soil_readings",
+        "GET",
+        void 0,
+        `?station_id=eq.${encodeURIComponent(stationId)}&timestamp=lt.${encodeURIComponent(iso)}&select=timestamp,fault_flags,air_temp_c,air_humidity_pct,soil_temp_c,soil_moisture_pct,soil_ec_ms_cm,soil_ph&order=timestamp.desc&limit=1`
+      ),
+      this.request(
+        "soil_readings",
+        "GET",
+        void 0,
+        `?station_id=eq.${encodeURIComponent(stationId)}&timestamp=gt.${encodeURIComponent(iso)}&select=timestamp&limit=1`
+      )
+    ]);
+    const newerRows = newerRes.ok ? JSON.parse(newerRes.text) : [];
+    const hasNewer = Array.isArray(newerRows) && newerRows.length > 0;
+    if (!prevRes.ok) {
+      return { previous: null, hasNewer };
+    }
+    const prevRows = JSON.parse(prevRes.text);
+    const latest = Array.isArray(prevRows) ? prevRows[0] : void 0;
+    if (!latest?.timestamp) {
+      return { previous: null, hasNewer };
+    }
+    const ms = Date.parse(latest.timestamp);
+    if (!Number.isFinite(ms)) {
+      return { previous: null, hasNewer };
+    }
+    return {
+      previous: {
+        timestamp: Math.floor(ms / 1e3),
+        fault_flags: Number.isFinite(latest.fault_flags) ? Number(latest.fault_flags) : 0,
+        soil: {
+          air_temp_c: latest.air_temp_c ?? null,
+          air_humidity_pct: latest.air_humidity_pct ?? null,
+          soil_temp_c: latest.soil_temp_c ?? null,
+          soil_moisture_pct: latest.soil_moisture_pct ?? null,
+          soil_ec_ms_cm: latest.soil_ec_ms_cm ?? null,
+          soil_ph: latest.soil_ph ?? null
+        }
+      },
+      hasNewer
+    };
   }
   async insertAuditLog(row) {
     await this.request("ingestion_audit_logs", "POST", {

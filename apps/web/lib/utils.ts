@@ -42,12 +42,14 @@ export function severityLabel(severity: string, dict: Dictionary): string {
  */
 export function eventTitleKey(
   eventType: string,
-): "highSalinity" | "sensorFault" | "lowBattery" | "offline" | undefined {
+): "highSalinity" | "sensorFault" | "sensorRecovered" | "lowBattery" | "offline" | undefined {
   switch (eventType) {
     case "HIGH_SALINITY":
       return "highSalinity";
     case "SENSOR_FAULT":
       return "sensorFault";
+    case "SENSOR_RECOVERED":
+      return "sensorRecovered";
     case "LOW_BATTERY":
       return "lowBattery";
     case "OFFLINE":
@@ -63,6 +65,8 @@ export function eventTitle(eventType: string, dict: Dictionary): string {
       return dict.alerts.highSalinity;
     case "SENSOR_FAULT":
       return dict.alerts.sensorFault;
+    case "SENSOR_RECOVERED":
+      return dict.alerts.sensorRecovered;
     case "LOW_BATTERY":
       return dict.alerts.lowBattery;
     case "OFFLINE":
