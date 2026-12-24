@@ -44,3 +44,7 @@ infra/supabase/local-stack/.env.local-stack
 infra/supabase/local-stack/.functions-local/
 .next-prod/
 .next-off/
+
+# Local logs & temp output
+.codex-*.log
+.tmp/
