@@ -35,4 +35,4 @@ ESP32 runtime and all hardware behaviour (compile-only passed); I-23 root cause;
 - Operator/researcher roles unimplemented (documented in `docs/AUTHORIZATION_MODEL.md`).
 
 ## Change log
-See `CHANGELOG-audit-2026-10-21.md` and the commit series.
+See `docs/changelog/2026-10-21-audit.md` and the commit series.
